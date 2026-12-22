@@ -1,0 +1,360 @@
+"""Shared test fixtures for Owlet Connect tests."""
+
+from __future__ import annotations
+
+import json
+
+import aiohttp
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    """Allow Home Assistant to load custom_components.owlet_connect."""
+    yield
+
+
+@pytest.fixture
+async def api_session():
+    """aiohttp session for pure-client tests.
+
+    Uses the threaded resolver so no pycares shutdown thread is left behind
+    (pytest-homeassistant-custom-component checks for lingering threads).
+    """
+    connector = aiohttp.TCPConnector(resolver=aiohttp.ThreadedResolver())
+    async with aiohttp.ClientSession(connector=connector) as session:
+        yield session
+
+
+# ---------------------------------------------------------------------------
+# Shared sample payloads (shapes follow the JSON keys recovered from the apps)
+# ---------------------------------------------------------------------------
+ACCOUNT = {
+    "email": "test@example.com",
+    "givenName": "Test",
+    "familyName": "Parent",
+    "phoneNumber": None,
+}
+
+PROFILES = [
+    {
+        "id": "profile-1",
+        "name": "Emma",
+        "givenName": "Emma",
+        "profileType": "CHILD",
+        "birthdate": "2026-08-01",
+        "isFirstChild": True,
+        "gender": "FEMALE",
+        "nicuStay": False,
+        "races": [],
+        "relationship": "DAUGHTER",
+        "weight": 7.2,
+        "shouldDisplayCarousel": False,
+    }
+]
+
+SERVICES = [
+    {
+        "serviceType": "SOCK",
+        "device": {"dsn": "A1B2C3D4", "deviceType": "DreamSock"},
+        "displayName": "Emma's Sock",
+        "name": "sock",
+        "profiles": ["profile-1"],
+    }
+]
+
+DEVICES = [{"dsn": "A1B2C3D4", "firmwareVersion": "2.1.0"}]
+
+INSIGHTS = {
+    "morningReports": [
+        {
+            "reportDateStart": "2026-12-20",
+            "reportDateEnd": "2026-12-21",
+            "sleepGrade": "OKAY",
+            "totalSleepMinutes": 500,
+        },
+        {
+            "reportDateStart": "2026-12-21",
+            "reportDateEnd": "2026-12-22",
+            "defaultWindow": False,
+            "defaultWindowStart": "19:00:00",
+            "nightWindowStart": "19:30:00",
+            "nightWindowEnd": "07:00:00",
+            "sleepGrade": "RESTFUL",
+            "totalSleepMinutes": 612,
+            "wakings": 3,
+            "sleepStateDurationsMinutes": {"0": 10, "1": 25, "8": 300, "15": 287},
+            "longestSleepSegmentMinutes": 240,
+            "funInsight": "fun",
+            "sleepInsight": "Slept soundly",
+            "sleepInsightTitle": "Great night",
+            "sleepPositionInsight": "Back sleeper",
+        },
+    ],
+    "sleepSummary": {
+        "nightWindowStart": "19:30:00",
+        "nightWindowEnd": "07:00:00",
+        "sleepGradeInsight": "Consistent nights",
+        "nightDurationInsights": {"trendInsight": "Steady", "weeklyAvg": 600},
+        "nightRoutineInsights": {
+            "coreSleepOnsetTimeAvg": "20:00:00",
+            "trendInsight": "Earlier",
+            "weeklyTrend": "earlier",
+        },
+        "nightStretchInsights": {"stretchDurationAvg": 300, "trendInsight": "Longer"},
+        "nightWakingsInsights": {"wakingsAvg": 2, "trendInsight": "Fewer"},
+        "nightSleepCycleInsights": {
+            "awakePercentageAvg": 4,
+            "awakeCumulativeMinutesAvg": 25,
+            "lightPercentageAvg": 50,
+            "lightCumulativeMinutesAvg": 300,
+            "deepPercentageAvg": 46,
+            "deepCumulativeMinutesAvg": 275,
+            "trendInsight": "More deep",
+        },
+        "sevenNight": [],
+    },
+    "healthSummary": {
+        "todaysSummary": "Doing great",
+        "sockWearingScore": 92,
+        "ageInWeeks": 20,
+        "pulseRateInsights": {
+            "funInsight": "fun hr",
+            "comparativeInsight": "comp hr",
+            "trendInsight": "AVERAGE",
+            "weeklyAvg": 112,
+        },
+        "oxygenInsights": {
+            "funInsight": "fun ox",
+            "comparativeInsight": "comp ox",
+            "trendInsight": "HIGH",
+            "weeklyAvg": 97,
+        },
+        "comfortTemperatureInsights": {"weeklyReport": {}, "trendInsight": "AVERAGE"},
+        "movementInsights": {"weeklyReport": {}, "trendInsight": "AVERAGE"},
+        "sevenDay": [],
+    },
+    "cameraSummary": {
+        "environmentInsight": "Comfy room",
+        "temperatureUnit": "F",
+        "roomTemperatureInsights": {
+            "historyInsight": "Stable",
+            "hourlyHistory": [],
+            "trendInsight": "AVERAGE",
+            "weeklyMin": 66.0,
+            "weeklyMinCondition": "COOL",
+            "weeklyMax": 74.0,
+            "weeklyMaxCondition": "IN_RANGE",
+            "weeklyAvg": 70.5,
+            "weeklyAvgCondition": "IN_RANGE",
+            "historyAvg": 70.1,
+            "historyAvgCondition": "IN_RANGE",
+        },
+        "roomHumidityInsights": {
+            "historyInsight": "Dry",
+            "hourlyHistory": [],
+            "trendInsight": "LOW",
+            "weeklyMin": 30.0,
+            "weeklyMinCondition": "DRY",
+            "weeklyMax": 55.0,
+            "weeklyMaxCondition": "IN_RANGE",
+            "weeklyAvg": 42.0,
+            "weeklyAvgCondition": "IN_RANGE",
+            "historyAvg": 41.0,
+            "historyAvgCondition": "IN_RANGE",
+        },
+        "roomNoiseInsights": {
+            "historyInsight": "Quiet",
+            "hourlyHistory": [],
+            "trendInsight": "LOW",
+            "weeklyMin": 28.0,
+            "weeklyMinCondition": "WHISPER",
+            "weeklyMax": 60.0,
+            "weeklyMaxCondition": "LOUD",
+            "weeklyAvg": 37.5,
+            "weeklyAvgCondition": "QUIET",
+            "historyAvg": 36.0,
+            "historyAvgCondition": "QUIET",
+        },
+        "sevenDay": [
+            {
+                "summaryDate": "2026-12-20",
+                "dayLabelAbbreviated": "Sat",
+                "roomTemperature": {"min": 65.0, "max": 73.0, "avg": 69.0, "condition": "COOL"},
+                "roomHumidity": {"min": 31.0, "max": 50.0, "avg": 40.0, "condition": "IN_RANGE"},
+                "roomNoise": {"min": 27.0, "max": 58.0, "avg": 36.0, "condition": "QUIET"},
+            },
+            {
+                "summaryDate": "2026-12-21",
+                "dayLabelAbbreviated": "Sun",
+                "roomTemperature": {"min": 66.0, "max": 74.0, "avg": 71.0, "condition": "IN_RANGE"},
+                "roomHumidity": {"min": 30.0, "max": 55.0, "avg": 43.0, "condition": "IN_RANGE"},
+                "roomNoise": {"min": 28.0, "max": 60.0, "avg": 38.0, "condition": "QUIET"},
+            },
+        ],
+    },
+    "cryReport": {
+        "name": "Emma",
+        "nightWindowStart": "19:30:00",
+        "nightWindowEnd": "07:00:00",
+        "reportDateStart": "2026-12-21",
+        "nightQuality": "Good",
+        "nightQualityGrade": "A",
+        "cryInsight": "Few cries",
+        "cryInsightTitle": "Calm night",
+        "totalCryEvents": 2,
+        "quietTime": 420,
+        "roomTemperature": {"min": 66.0, "avg": 70.5, "max": 74.0},
+        "roomHumidity": {"min": 30.0, "avg": 42.0, "max": 55.0},
+        "cryEvents": [],
+    },
+}
+
+SLEEP_WINDOW = {
+    "name": "Bedtime",
+    "startTime": "19:45:00",
+    "endTime": "07:00:00",
+    "predictionId": "pred-1",
+}
+
+SLEEP_SESSIONS = {
+    "owletDays": [
+        {
+            "nightWindowEnd": "07:00:00",
+            "nightWindowStart": "19:30:00",
+            "owletDate": "2026-12-20",
+            "owletDateStart": "2026-12-20T19:00:00-05:00",
+            "sleepCumulativeMinutes": 500,
+            "sleepGraph": {"sleepStates": [], "sleepEndTime": "2026-12-21T07:00:00-05:00"},
+            "sleepSessions": [
+                {
+                    "sleepSessionId": "s0",
+                    "origin": "SOCK",
+                    "userModified": False,
+                    "sessionType": "NIGHT",
+                    "ordinalIndex": 0,
+                    "inProgress": False,
+                    "startTime": "2026-12-20T20:00:00-05:00",
+                    "endTime": "2026-12-21T06:30:00-05:00",
+                    "sleepCumulativeMinutes": 500,
+                    "combinedSessions": [],
+                }
+            ],
+            "timeZone": "America/New_York",
+        },
+        {
+            "nightWindowEnd": "07:00:00",
+            "nightWindowStart": "19:30:00",
+            "owletDate": "2026-12-21",
+            "owletDateStart": "2026-12-21T19:00:00-05:00",
+            "sleepCumulativeMinutes": 612,
+            "sleepGraph": {"sleepStates": [], "sleepEndTime": "2026-12-22T07:00:00-05:00"},
+            "sleepSessions": [
+                {
+                    "sleepSessionId": "s1",
+                    "origin": "SOCK",
+                    "userModified": False,
+                    "sessionType": "NIGHT",
+                    "ordinalIndex": 0,
+                    "inProgress": True,
+                    "startTime": "2026-12-21T20:15:00-05:00",
+                    "endTime": "2026-12-22T06:45:00-05:00",
+                    "sleepCumulativeMinutes": 612,
+                    "combinedSessions": [],
+                }
+            ],
+            "timeZone": "America/New_York",
+        },
+    ]
+}
+
+AYLA_DEVICES = [
+    {
+        "device": {
+            "dsn": "A1B2C3D4",
+            "oem_model": "SMARTSOCK3",
+            "model": "SmartSock 3",
+            "product_name": "Owlet Smart Sock 3",
+            "sw_version": "2.1.0",
+            "connection_status": "Online",
+            "lan_ip": "192.168.1.50",
+            "lan_enabled": True,
+            "key": 12345,
+            "oem": "owlet",
+        }
+    }
+]
+
+VITALS = {
+    "ox": 98,
+    "hr": 120,
+    "mv": 3,
+    "st": 33,
+    "sc": 1,
+    "bso": 1,
+    "bat": 85,
+    "btt": 320,
+    "chg": 0,
+    "aps": 0,
+    "alrt": 16,
+    "ota": 0,
+    "srf": 1,
+    "rsi": -60,
+    "sb": 0,
+    "ss": 8,
+    "bp": 0,
+    "mvb": 2,
+    "oxta": 97,
+    "onm": 0,
+    "hw": "1.2.3",
+    "mst": 1700000000,
+    "bsb": 100,
+    "mrs": 0,
+    "pi": 12,
+    "hrl": 60,
+    "hrh": 180,
+    "oxl": 80,
+    "oxh": 100,
+    "aem": 15,
+    "mts": 1,
+}
+
+AYLA_PROPERTIES = [
+    {
+        "property": {
+            "name": "REAL_TIME_VITALS",
+            "value": json.dumps(VITALS),
+            "data_updated_at": "2026-12-22T10:00:00Z",
+            "base_type": "string",
+            "read_only": True,
+            "direction": "output",
+        }
+    }
+]
+
+FIREBASE_SIGNIN = {
+    "kind": "identitytoolkit#VerifyPasswordResponse",
+    "localId": "uid-123456",
+    "email": "test@example.com",
+    "idToken": "firebase-id-token-1",
+    "refreshToken": "firebase-refresh-token-1",
+    "expiresIn": "3600",
+}
+
+FIREBASE_REFRESH = {
+    "access_token": "firebase-id-token-1",
+    "expires_in": "3600",
+    "token_type": "Bearer",
+    "refresh_token": "firebase-refresh-token-1",
+    "user_id": "uid-123456",
+    "id_token": "firebase-id-token-2",
+}
+
+AYLA_TOKEN = {
+    "access_token": "ayla-access-token-1",
+    "expires_in": "3600",
+    "refresh_token": "ayla-refresh-token-1",
+    "role": "EndUser",
+    "role_tags": [],
+    "url": "https://user-field-1a2039d9.aylanetworks.com",
+}

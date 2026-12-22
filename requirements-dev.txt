@@ -1,0 +1,9 @@
+# Development / test requirements (Home Assistant 2025.1 test stack)
+homeassistant==2025.1.4
+pytest==8.3.4
+pytest-asyncio==0.24.0
+pytest-homeassistant-custom-component==0.13.205
+aioresponses==0.7.9
+# pycares >= 4.10 starts a persistent shutdown thread that trips the
+# pytest-homeassistant-custom-component lingering-thread check on HA 2025.1.
+pycares==4.5.0

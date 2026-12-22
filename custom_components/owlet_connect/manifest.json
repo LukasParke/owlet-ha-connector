@@ -1,0 +1,13 @@
+{
+  "domain": "owlet_connect",
+  "name": "Owlet Connect",
+  "codeowners": ["@LukasParke"],
+  "config_flow": true,
+  "documentation": "https://github.com/LukasParke/owlet-ha-connector",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/LukasParke/owlet-ha-connector/issues",
+  "loggers": ["custom_components.owlet_connect"],
+  "requirements": [],
+  "version": "0.1.0"
+}

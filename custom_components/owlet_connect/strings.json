@@ -1,0 +1,53 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Owlet account",
+        "description": "Sign in with the email address and password of your Owlet account (the same credentials used in the Owlet Dream / Owlet Care app).",
+        "data": {
+          "email": "Email",
+          "password": "Password",
+          "region": "Region",
+          "enable_ayla": "Enable live Sock telemetry (Ayla)"
+        },
+        "data_description": {
+          "region": "Choose Production unless your account was created in the European region.",
+          "enable_ayla": "Polls the sock's live vitals (oxygen, heart rate, skin temperature, battery, alarms) from the Ayla cloud. Disable to only use Owlet cloud sleep summaries."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Owlet",
+        "description": "The Owlet session for {email} has expired. Enter your password to sign in again.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid email or password.",
+      "account_not_found": "Signed in, but no Owlet account exists for this login.",
+      "cannot_connect": "Could not reach Owlet. Check your connection and try again.",
+      "unknown": "Unexpected error while talking to Owlet."
+    },
+    "abort": {
+      "already_configured": "This Owlet account is already configured.",
+      "reauth_successful": "Re-authentication was successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Owlet Connect options",
+        "data": {
+          "enable_ayla": "Enable live Sock telemetry (Ayla)",
+          "live_interval": "Live telemetry interval (seconds)",
+          "cloud_interval": "Cloud summary interval (seconds)"
+        },
+        "data_description": {
+          "live_interval": "How often to poll the sock's REAL_TIME_VITALS property (15-3600 s, default 30).",
+          "cloud_interval": "How often to refresh profiles, insights, sleep window and sleep sessions (15-3600 s, default 900)."
+        }
+      }
+    }
+  }
+}
