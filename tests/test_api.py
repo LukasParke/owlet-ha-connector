@@ -235,7 +235,8 @@ async def test_profiles_services_devices_and_404_tolerance(aioclient_mock, api_s
     services = await client.async_get_services()
     devices = await client.async_get_devices()
 
-    assert profiles[0]["id"] == "profile-1"
+    assert profiles[0]["givenName"] == "Emma"
+    assert profiles[0]["name"] == "accounts/acct-key-1/profiles/profile-1"
     assert services[0]["device"]["dsn"] == "A1B2C3D4"
     assert devices == []
 

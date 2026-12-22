@@ -370,23 +370,32 @@ class OwletApiClient:
         profile_id: str,
         *,
         time_zone: str,
-        start_date: date,
         end_date: date,
+        start_date: date | None = None,
         temperature_unit: str = "F",
+        include_extras: bool = True,
     ) -> dict[str, Any]:
-        """GET v2/accounts/{accountId}/profiles/{profileId}/insights."""
-        params = {
+        """GET v2/accounts/{accountId}/profiles/{profileId}/insights.
+
+        ``include_extras=False`` sends only the base parameter set
+        (timeZone, morningReportEndDate, temperatureUnit, healthSummary,
+        morningReports, cameraSummary, morningReportDates) accepted by older
+        app versions.
+        """
+        params: dict[str, Any] = {
             "timeZone": time_zone,
-            "morningReportStartDate": start_date.isoformat(),
             "morningReportEndDate": end_date.isoformat(),
             "temperatureUnit": temperature_unit,
             "healthSummary": "true",
             "morningReports": "true",
             "cameraSummary": "true",
             "morningReportDates": "true",
-            "sleepSummary": "true",
-            "cryReports": "true",
         }
+        if include_extras:
+            if start_date is not None:
+                params["morningReportStartDate"] = start_date.isoformat()
+            params["sleepSummary"] = "true"
+            params["cryReports"] = "true"
         payload = await self._request(
             "GET",
             f"v2/accounts/{self.uid}/profiles/{profile_id}/insights",

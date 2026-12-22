@@ -125,34 +125,55 @@ class OwletAylaClient:
             )
         mini_token = str(payload["mini_token"])
 
-        body = {
-            "token": mini_token,
-            "app_id": self._env.ayla_app_id,
-            "app_secret": self._env.ayla_app_secret,
-            "provider": AYLA_PROVIDER,
-        }
-        try:
-            async with self._session.post(
-                f"{self._user_base}api/v1/token_sign_in",
-                json=body,
-                headers={"Accept": "application/json"},
-                timeout=REQUEST_TIMEOUT,
-            ) as resp:
-                status = resp.status
-                raw = await resp.text()
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            raise OwletAylaError(f"Connection error signing in to Ayla: {err}") from err
+        identities = [
+            (self._env.ayla_app_id, self._env.ayla_app_secret),
+            *self._env.ayla_fallback_apps,
+        ]
+        for index, (app_id, app_secret) in enumerate(identities):
+            body = {
+                "token": mini_token,
+                "app_id": app_id,
+                "app_secret": app_secret,
+                "provider": AYLA_PROVIDER,
+            }
+            try:
+                async with self._session.post(
+                    f"{self._user_base}api/v1/token_sign_in",
+                    json=body,
+                    headers={"Accept": "application/json"},
+                    timeout=REQUEST_TIMEOUT,
+                ) as resp:
+                    status = resp.status
+                    raw = await resp.text()
+            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+                raise OwletAylaError(
+                    f"Connection error signing in to Ayla: {err}"
+                ) from err
 
-        auth = _loads(raw)
-        if status >= 400 or not isinstance(auth, dict) or not auth.get("access_token"):
+            auth = _loads(raw)
+            if status < 400 and isinstance(auth, dict) and auth.get("access_token"):
+                self._access_token = str(auth["access_token"])
+                self._expires_at = time.time() + _to_int(auth.get("expires_in"), 3600)
+                _LOGGER.debug(
+                    "Ayla sign-in successful (app_id=%s, role=%s)",
+                    app_id,
+                    auth.get("role"),
+                )
+                return
+
             message = f"Ayla token_sign_in failed (HTTP {status}): {_short(raw)}"
             if status in (400, 401, 403):
+                if index + 1 < len(identities):
+                    _LOGGER.debug(
+                        "Ayla rejected app_id %s (%s); trying fallback identity",
+                        app_id,
+                        message,
+                    )
+                    continue
                 raise OwletAylaAuthError(message)
             raise OwletAylaError(message)
 
-        self._access_token = str(auth["access_token"])
-        self._expires_at = time.time() + _to_int(auth.get("expires_in"), 3600)
-        _LOGGER.debug("Ayla sign-in successful (role=%s)", auth.get("role"))
+        raise OwletAylaAuthError("Ayla sign-in failed for all app identities")
 
     async def _async_get_access_token(self, *, force_refresh: bool = False) -> str:
         async with self._lock:
@@ -224,10 +245,33 @@ class OwletAylaClient:
         payload = await self._request("GET", "apiv1/devices.json")
         return _unwrap_list(payload, "device")
 
+    async def async_activate(self, dsn: str) -> Any:
+        """POST APP_ACTIVE=1 for a device.
+
+        The Owlet apps (and the community Owlet integration) set APP_ACTIVE
+        while they are in the foreground; the Ayla cloud / sock uses it to
+        deliver fresh REAL_TIME_VITALS readings. Called before every property
+        read, like the Owlet app does while it is open.
+        """
+        return await self._request(
+            "POST",
+            f"apiv1/dsns/{dsn}/properties/APP_ACTIVE/datapoints.json",
+            json_body={"datapoint": {"metadata": {}, "value": 1}},
+        )
+
     async def async_get_properties(
-        self, dsn: str, names: Sequence[str] | None = None
+        self,
+        dsn: str,
+        names: Sequence[str] | None = None,
+        *,
+        activate: bool = True,
     ) -> dict[str, dict[str, Any]]:
         """GET apiv1/dsns/{dsn}/properties.json -> {property name: property}."""
+        if activate:
+            try:
+                await self.async_activate(dsn)
+            except OwletAylaError as err:
+                _LOGGER.debug("APP_ACTIVE activation failed for %s: %s", dsn, err)
         params = [("names[]", name) for name in names] if names else None
         payload = await self._request(
             "GET", f"apiv1/dsns/{dsn}/properties.json", params=params
@@ -251,15 +295,20 @@ class OwletAylaClient:
         return (await self.async_get_properties(dsn, [name])).get(name)
 
     async def async_write_property(self, dsn: str, name: str, value: Any) -> Any:
-        """POST apiv1/dsns/{dsn}/properties/{name}/datapoints.json.
-
-        Not used by the read-only Home Assistant entities; provided for
-        tooling / future control entities.
-        """
+        """POST apiv1/dsns/{dsn}/properties/{name}/datapoints.json."""
         if not isinstance(value, (str, int, float)):
             value = json.dumps(value)
         return await self._request(
             "POST",
             f"apiv1/dsns/{dsn}/properties/{name}/datapoints.json",
-            json_body={"datapoint": {"value": value}},
+            json_body={"datapoint": {"metadata": {}, "value": value}},
         )
+
+    async def async_set_base_station(self, dsn: str, on: bool) -> Any:
+        """Turn the base station on/off via the BASE_STATION_ON_CMD property.
+
+        Payload matches the Owlet app: {"ts": <unix seconds>, "val": "true"|"false"}.
+        """
+        await self.async_activate(dsn)
+        payload = json.dumps({"ts": int(time.time()), "val": "true" if on else "false"})
+        return await self.async_write_property(dsn, "BASE_STATION_ON_CMD", payload)

@@ -27,7 +27,7 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 | Source | Data |
 |---|---|
 | Owlet cloud (REST, default every 15 min) | Sleep grade, total sleep, night wakings, longest stretch, deep/light/awake durations, 7-night sleep averages, sock wearing score, pulse-rate & oxygen weekly averages, room temperature / humidity / noise (with conditions and weekly stats), cry events & cry report, predicted sleep window, last sleep session start/end/duration/type, "sleep in progress" |
-| Ayla cloud (live, default every 30 s) | Oxygen saturation, heart rate, 10-minute oxygen average, skin temperature (raw), perfusion index, sleep state, body position, sock battery, battery time remaining, base-station state, charging/connection status, Bluetooth RSSI, alarm thresholds/masks, plus binary sensors for the sock's alarm bit field and connectivity |
+| Ayla cloud (live, default every 30 s) | Oxygen saturation, heart rate, 10-minute oxygen average, skin temperature (°C), perfusion index, sleep state (enum), body position, sock battery, battery time remaining, last reading time, base-station state, charging/connection status, Bluetooth RSSI, alarm thresholds/masks; binary sensors for connectivity, awake, base-station power and the sock's alarm bit field; a **Base station** on/off switch |
 
 Per-profile cloud entities are attached to a device for each child/pregnancy
 profile (`Owlet <name>`). Live sock entities are attached to a device per sock
@@ -147,10 +147,25 @@ POST https://user-field{env}-1a2039d9.aylanetworks.com/api/v1/token_sign_in
 
 GET  https://ads-field{env}-1a2039d9.aylanetworks.com/apiv1/devices.json
        Authorization: auth_token <access_token>
-GET  .../apiv1/dsns/{dsn}/properties.json?names[]=REAL_TIME_VITALS
+
+POST .../apiv1/dsns/{dsn}/properties/APP_ACTIVE/datapoints.json
+       {"datapoint": {"metadata": {}, "value": 1}}
+GET  .../apiv1/dsns/{dsn}/properties.json
 ```
 
-The value of `REAL_TIME_VITALS` is a JSON string with the keys below.
+`APP_ACTIVE=1` is posted before every property read, just like the Owlet app
+does while it is open; the cloud uses it to keep the sock's real-time readings
+flowing. On Smart Sock 3 / Dream Sock the response contains `REAL_TIME_VITALS`
+(a JSON string with the keys below). On Smart Sock 2 the individual properties
+(`HEART_RATE`, `OXYGEN_LEVEL`, `BATT_LEVEL`, `MOVEMENT`, `CHARGE_STATUS`,
+`BASE_STATION_ON`, `SOCK_CONNECTION`, `OTA_STATUS`, `BLE_RSSI`,
+`oem_sock_version` and the `*_ALRT` booleans) are mapped onto the same model.
+
+The **Base station** switch posts
+`BASE_STATION_ON_CMD` with `{"ts": <unix seconds>, "val": "true"|"false"}`
+(the same payload the Owlet app sends). If the primary Ayla app identity is
+rejected by `token_sign_in`, the Owlet Care app identity is tried as a
+fallback.
 
 ---
 
@@ -163,12 +178,13 @@ The value of `REAL_TIME_VITALS` is a JSON string with the keys below.
 | `ox` | Oxygen saturation | % | on | SpO₂ |
 | `hr` | Heart rate | bpm | on | |
 | `oxta` | Oxygen 10-minute average | % | on | |
-| `st` | Skin temperature (raw) | – | on | raw integer from the sock; the app does not document a scale, so no unit is applied |
+| `st` | Skin temperature | °C | on | temperature sensor (HA converts to °F for US unit systems) |
 | `pi` | Perfusion index | – | on | |
-| `ss` | Sleep state | – | on | raw code; `label` attribute maps `1=awake, 8=light, 15=deep, 0=unknown` (same codes as Owlet's sleep graph states) |
+| `ss` | Sleep state | – | on | enum: `unknown`, `awake`, `light_sleep`, `deep_sleep`; the raw code is the `code` attribute |
 | `bp` | Body position | – | on | raw code; `label` attribute maps `0=on_back, 1=side, 2=tummy, 3=moving, 4=no_data, 5=undetected` (inferred enum order) |
 | `bat` | Sock battery | % | on | |
 | `btt` | Battery time remaining (raw) | – | on | |
+| – | Last reading | – | on | diagnostic timestamp: when the cloud last received a reading (`data_updated_at`) |
 | `mv`, `mvb` | Movement / movement bucket | – | off (diag) | |
 | `chg`, `sc`, `bso`, `bsb` | Charging status, sock connection status, base station on, base station battery | – | off (diag) | |
 | `alrt`, `aps`, `aem` | Active alerts bitmask, alerts paused, alarm enable bitmask | – | off (diag) | raw masks |
@@ -184,6 +200,7 @@ Disabled-by-default entities are still created (under the device's
 |---|---|---|
 | Connected | Ayla device `connection_status == "Online"` | sock online |
 | Base station on | `bso != 0` | base station on |
+| Awake | sleep state (`ss`) not light/deep | baby is awake (or state unknown/0/1) |
 | Low oxygen alarm | `alrt & 1` | alarm active |
 | High oxygen alarm | `alrt & 2` | |
 | Low heart rate alarm | `alrt & 4` | |
@@ -197,6 +214,12 @@ Disabled-by-default entities are still created (under the device's
 | Base power loss alarm | `alrt & 8192` | |
 | Red alarm (any) | `alrt & 15` | any of the four red alarms (SpO₂ low/high, HR low/high) |
 | Preview high/medium/low priority alarm, Direct connection lost | `alrt` bits 512/1024/2048/1048576 | disabled by default (diagnostic) |
+
+### Switch (`switch.owlet_<sock>_base_station`)
+
+| Entity | Source |
+|---|---|
+| Base station | Sends `BASE_STATION_ON_CMD` (JSON `{"ts": …, "val": "true"}` or `"false"`) through Ayla; state comes from the polled `bso` value (with a short optimistic override after sending) |
 
 ### Cloud sensors (per profile, `sensor.owlet_<name>_…`)
 
@@ -227,10 +250,10 @@ Disabled-by-default entities are still created (under the device's
   `Last sleep origin`.
 * **Binary sensor** — `Sleep in progress` (device class `running`).
 
-> Ayla and cloud entities are created during setup from the first snapshot.
-> After adding a new child profile or connecting a new camera/sock in the
-> Owlet app, **reload the integration** to create the new entities. New socks
-> discovered later by Ayla are added automatically.
+> Cloud entities are created on demand: when a new profile or a new data group
+> (camera environment, cry report, sleep window, sleep sessions) first appears
+> in a poll, the corresponding entities are added automatically without a
+> reload. Socks discovered by Ayla are added the same way.
 
 ---
 
@@ -240,17 +263,24 @@ Disabled-by-default entities are still created (under the device's
   Android apps and verified against mocked responses, not against a live
   account. If Owlet changes a payload shape, affected sensors simply show
   `unknown` (the CLI script below helps diagnose this).
-* **Read-only.** No commands are sent (no alert pause, no base-station
-  toggles, no settings writes). The Ayla client has an `async_write_property`
-  helper if you want to build control entities.
-* **Video, cry clips, live streaming, thermometer BLE sync** are not
-  implemented. Video clips are AWS Kinesis Video streams fetched with
-  short-lived AWS credentials derived from the Firebase token; the cloud
-  `insights`/`cryReport` summaries are included instead.
-* **Skin temperature** and several diagnostic integers are exposed as raw
-  values because the app's scaling/units were not recoverable.
-* **Body position / sleep state labels** are decoded from the app's enum
-  orders; the raw numeric state is always exposed, the label is an attribute.
+* **Only one control: the base station switch.** No alert pause, threshold or
+  other settings writes are exposed (the Ayla client has an
+  `async_write_property` helper if you want to build more).
+* **No camera / video entity.** Live TUTK P2P video and AWS Kinesis Video
+  clips are not implemented. The cloud `cameraSummary` / `cryReport` summaries
+  (room temperature, humidity, noise, cry events) are included when the
+  account has a camera assigned to the profile. For an actual camera entity
+  see the community project [`ohlsont/ha-owlet-cam`](https://github.com/ohlsont/ha-owlet-cam).
+* **Thermometer BLE sync** is not implemented.
+* **Environment sensors need `cameraSummary`.** They only appear when the
+  profile's `insights` response contains a `cameraSummary` block (i.e. an
+  Owlet camera is linked to that child profile). If room temperature/humidity/
+  noise stay missing, download diagnostics and check the profile's `groups`.
+* **Body position** is decoded from the app's enum order; the raw numeric
+  state is exposed and the label is an attribute. Sleep state codes (`0/1/8/15`)
+  follow the Owlet sleep graph states.
+* **Profile ids** come from the resource-style `name` field of the v2 profile
+  payload (`accounts/{accountKey}/profiles/{profileId}`), as the app does.
 * **Rate limits.** The defaults (30 s live, 15 min cloud) are conservative.
   Two API calls per sock every 30 s plus about 5–8 calls per profile every
   15 min. Increase the intervals in the options if you hit throttling.
@@ -302,7 +332,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 43 tests
+pytest                                 # 52 tests
 ```
 
 Layout:
@@ -316,7 +346,8 @@ custom_components/owlet_connect/
   coordinator.py     OwletCloudCoordinator / OwletAylaCoordinator
   config_flow.py     user / reauth / options flows
   sensor.py          live + cloud sensors (spec tables at the top)
-  binary_sensor.py   connectivity, base-station and alarm-mask binary sensors
+  binary_sensor.py   connectivity, awake, base-station and alarm-mask binary sensors
+  switch.py          base station on/off switch
   entity.py          device registry info
   diagnostics.py     redacted diagnostics
 scripts/owlet_cli.py standalone probe
@@ -340,6 +371,23 @@ Test notes:
   in `tests/conftest.py`; adjust them if you rename the sample data.
 * CI (`.github/workflows/tests.yml`) runs the suite on Python 3.14 on every
   push and pull request.
+
+---
+
+## Related projects
+
+* [`lucasvollebergh/owlet`](https://github.com/lucasvollebergh/owlet) — the
+  long-running, field-tested community "Owlet Smart Sock" integration (domain
+  `owlet`, HACS). It is built purely on the Ayla side (Firebase → mini token →
+  Ayla properties), supports Smart Sock 2/3 and Dream Sock, adds stale-data
+  detection, repairs, a sleep-session tracker and the same base-station switch.
+  It is the mature choice for live sock vitals; `owlet_connect` adds the Owlet
+  v2 REST data (sleep reports, 7-night averages, predicted sleep window, sleep
+  sessions, room environment and cry summaries) and broader live diagnostics.
+  Both can run side by side (different domains), though each polls Ayla.
+* [`ohlsont/ha-owlet-cam`](https://github.com/ohlsont/ha-owlet-cam) — HACS
+  integration exposing Owlet cameras as native camera entities (pre-release;
+  embedded TUTK mode or an external bridge).
 
 ---
 

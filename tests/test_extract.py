@@ -11,9 +11,18 @@ from custom_components.owlet_connect.extract import (
     live_metrics,
     parse_dt,
     parse_realtime_vitals,
+    vitals_from_properties,
+    vitals_updated_at,
 )
 
-from .conftest import INSIGHTS, SLEEP_SESSIONS, SLEEP_WINDOW, VITALS
+from .conftest import (
+    AYLA_PROPERTIES,
+    AYLA_PROPERTIES_V2,
+    INSIGHTS,
+    SLEEP_SESSIONS,
+    SLEEP_WINDOW,
+    VITALS,
+)
 
 
 def test_parse_realtime_vitals_accepts_json_string_and_dict():
@@ -32,7 +41,7 @@ def test_live_metrics_decodes_values_and_alarm_bits():
     assert metrics["oxta"] == 97
     assert metrics["pi"] == 12
     assert metrics["ss"] == 8
-    assert metrics["sleep_state_label"] == "light"
+    assert metrics["sleep_state_label"] == "light_sleep"
     assert metrics["bp"] == 0
     assert metrics["body_position_label"] == "on_back"
     assert metrics["hw"] == "1.2.3"
@@ -167,3 +176,47 @@ def test_extract_cloud_profile_partial_payload():
     assert metrics["env_temperature_history_avg"] == 21.0
     assert metrics["env_humidity_avg"] == 48.0
     assert metrics["env_noise_avg"] is None
+
+
+def _props(items):
+    return {item["property"]["name"]: item["property"] for item in items}
+
+
+def test_vitals_from_properties_v3():
+    vitals, version = vitals_from_properties(_props(AYLA_PROPERTIES))
+    assert version == 3
+    assert vitals == VITALS
+    updated = vitals_updated_at(_props(AYLA_PROPERTIES))
+    assert updated == datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+
+
+def test_vitals_from_properties_v2():
+    props = _props(AYLA_PROPERTIES_V2)
+    vitals, version = vitals_from_properties(props)
+    assert version == 2
+    assert vitals["hr"] == 118
+    assert vitals["ox"] == 97
+    assert vitals["bat"] == 64
+    assert vitals["mv"] == 2
+    assert vitals["chg"] == 0
+    assert vitals["bso"] == 1
+    assert vitals["sc"] == 1
+    assert vitals["ota"] == 0
+    assert vitals["rsi"] == -70
+    assert vitals["hw"] == "1.4.2"
+    # LOW_HR_ALRT=1 is mapped onto the alrt bit mask (bit 4).
+    assert vitals["alrt"] == ALARM_BITS["low_heart_rate"]
+    metrics = live_metrics(vitals)
+    assert metrics["alarm_flags"]["low_heart_rate"] is True
+    assert metrics["alarm_flags"]["low_oxygen"] is False
+    # Newest reading timestamp across the individual vital properties.
+    assert vitals_updated_at(props) == datetime(
+        2026, 12, 22, 10, 0, 5, tzinfo=timezone.utc
+    )
+
+
+def test_vitals_from_properties_non_sock():
+    assert vitals_from_properties({}) == (None, None)
+    assert vitals_from_properties(None) == (None, None)
+    assert vitals_from_properties({"property": {"name": "FOO", "value": 1}}) == (None, None)
+    assert vitals_updated_at({}) is None

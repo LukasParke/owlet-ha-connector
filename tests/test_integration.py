@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
@@ -19,15 +21,40 @@ from custom_components.owlet_connect.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 
-from .conftest import FIREBASE_SIGNIN, VITALS
+from .conftest import (
+    ACCOUNT,
+    AYLA_DEVICES_V2,
+    AYLA_PROPERTIES_V2,
+    AYLA_TOKEN,
+    DEVICES,
+    FIREBASE_SIGNIN,
+    INSIGHTS,
+    PROFILES,
+    SERVICES,
+    SLEEP_SESSIONS,
+    SLEEP_WINDOW,
+    VITALS,
+)
 from .helpers import (
     ACCOUNT_URL,
+    AYLA_ACTIVATE_RE,
+    AYLA_DEVICES_URL,
+    DEVICES_URL,
     IDENTITY_RE,
+    INSIGHTS_RE,
     MINI_URL,
+    PROFILES_URL,
+    PROD,
+    SERVICES_URL,
+    SLEEP_SESSIONS_RE,
+    SLEEP_WINDOW_URL,
     TOKEN_SIGN_IN_URL,
     register_ayla as _register_ayla,
     register_cloud as _register_cloud,
+    sequence,
 )
+
+ADS = "https://ads-field-1a2039d9.aylanetworks.com"
 
 USER_INPUT = {
     "email": "test@example.com",
@@ -231,9 +258,14 @@ async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant, 
     assert state is not None
     assert state.state == "97"
 
-    state = hass.states.get("sensor.owlet_smart_sock_3_skin_temperature_raw")
+    state = hass.states.get("sensor.owlet_smart_sock_3_skin_temperature")
     assert state is not None
     assert state.state == "33"
+    assert state.attributes["unit_of_measurement"] == "°C"
+
+    state = hass.states.get("sensor.owlet_smart_sock_3_last_reading")
+    assert state is not None
+    assert state.state.startswith("2026-12-22T10:00:00")
 
     state = hass.states.get("sensor.owlet_smart_sock_3_sock_battery")
     assert state is not None
@@ -241,8 +273,8 @@ async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant, 
 
     state = hass.states.get("sensor.owlet_smart_sock_3_sleep_state")
     assert state is not None
-    assert state.state == "8"
-    assert state.attributes["label"] == "light"
+    assert state.state == "light_sleep"
+    assert state.attributes["code"] == 8
 
     state = hass.states.get("sensor.owlet_smart_sock_3_body_position")
     assert state is not None
@@ -255,6 +287,14 @@ async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant, 
     assert state.state == "on"
 
     state = hass.states.get("binary_sensor.owlet_smart_sock_3_base_station_on")
+    assert state is not None
+    assert state.state == "on"
+
+    state = hass.states.get("binary_sensor.owlet_smart_sock_3_awake")
+    assert state is not None
+    assert state.state == "off"
+
+    state = hass.states.get("switch.owlet_smart_sock_3_base_station")
     assert state is not None
     assert state.state == "on"
 
@@ -424,3 +464,127 @@ async def test_diagnostics_redacts_secrets(hass: HomeAssistant, aioclient_mock):
     ayla_entry = diagnostics["ayla"][0]
     assert ayla_entry["dsn"] == "A1B2C3D4"
     assert ayla_entry["vitals"]["ox"] == 98
+
+
+async def test_base_station_switch_sends_command(hass: HomeAssistant, aioclient_mock):
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    _register_ayla(aioclient_mock)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get("switch.owlet_smart_sock_3_base_station")
+    assert state is not None
+    assert state.state == "on"
+
+    await hass.services.async_call(
+        "switch",
+        "turn_off",
+        {"entity_id": "switch.owlet_smart_sock_3_base_station"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    cmd_calls = [
+        call
+        for call in aioclient_mock.mock_calls
+        if call[0].upper() == "POST"
+        and call[1].path.endswith("/properties/BASE_STATION_ON_CMD/datapoints.json")
+    ]
+    assert len(cmd_calls) == 1
+    _, _url, data, _headers = cmd_calls[0]
+    payload = json.loads(data["datapoint"]["value"])
+    assert payload["val"] == "false"
+    assert isinstance(payload["ts"], int)
+
+    # APP_ACTIVE is posted before sending the command.
+    activate_calls = [
+        call
+        for call in aioclient_mock.mock_calls
+        if call[0].upper() == "POST"
+        and call[1].path.endswith("/properties/APP_ACTIVE/datapoints.json")
+    ]
+    assert activate_calls
+
+    state = hass.states.get("switch.owlet_smart_sock_3_base_station")
+    assert state is not None
+    assert state.state == "off"
+
+
+async def test_cloud_entities_appear_when_new_groups_show_up(
+    hass: HomeAssistant, aioclient_mock
+):
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    base_insights = {
+        key: value
+        for key, value in INSIGHTS.items()
+        if key not in ("cameraSummary", "cryReport")
+    }
+
+    aioclient_mock.post(IDENTITY_RE, json=FIREBASE_SIGNIN)
+    aioclient_mock.get(ACCOUNT_URL, json=ACCOUNT)
+    aioclient_mock.get(PROFILES_URL, json={"profiles": PROFILES})
+    aioclient_mock.get(SERVICES_URL, json={"services": SERVICES})
+    aioclient_mock.get(DEVICES_URL, json={"devices": DEVICES})
+    aioclient_mock.get(
+        INSIGHTS_RE,
+        side_effect=sequence({"json": base_insights}, {"json": INSIGHTS}),
+    )
+    aioclient_mock.get(SLEEP_WINDOW_URL, json=SLEEP_WINDOW)
+    aioclient_mock.get(SLEEP_SESSIONS_RE, json=SLEEP_SESSIONS)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # First insights response had no cameraSummary / cryReport.
+    assert hass.states.get("sensor.owlet_emma_total_sleep").state == "612"
+    assert hass.states.get("sensor.owlet_emma_room_temperature") is None
+    assert hass.states.get("sensor.owlet_emma_cry_events") is None
+
+    # Next poll returns the full insights payload; the previously missing
+    # sensor groups are added without reloading the entry.
+    await entry.runtime_data.cloud.async_refresh()
+    await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.owlet_emma_room_temperature")
+    assert state is not None
+    assert float(state.state) == pytest.approx(21.67, abs=0.1)
+    state = hass.states.get("sensor.owlet_emma_cry_events")
+    assert state is not None
+    assert state.state == "2"
+
+
+async def test_v2_sock_is_supported(hass: HomeAssistant, aioclient_mock):
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    aioclient_mock.get(MINI_URL, json={"mini_token": "mini-token-1"})
+    aioclient_mock.post(TOKEN_SIGN_IN_URL, json=AYLA_TOKEN)
+    aioclient_mock.get(AYLA_DEVICES_URL, json=AYLA_DEVICES_V2)
+    aioclient_mock.post(AYLA_ACTIVATE_RE, json={"datapoint": {"value": 1}})
+    aioclient_mock.get(
+        f"{ADS}/apiv1/dsns/V2SOCK01/properties.json", json=AYLA_PROPERTIES_V2
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.owlet_smart_sock_2_oxygen_saturation")
+    assert state is not None
+    assert state.state == "97"
+    assert hass.states.get("sensor.owlet_smart_sock_2_heart_rate").state == "118"
+    assert hass.states.get("sensor.owlet_smart_sock_2_sock_battery").state == "64"
+    # Smart Sock 2 has no skin temperature / sleep state properties; those
+    # entities exist but stay unknown.
+    skin_state = hass.states.get("sensor.owlet_smart_sock_2_skin_temperature")
+    assert skin_state is None or skin_state.state == "unknown"
+    state = hass.states.get("binary_sensor.owlet_smart_sock_2_low_heart_rate_alarm")
+    assert state is not None
+    assert state.state == "on"
+    state = hass.states.get("binary_sensor.owlet_smart_sock_2_low_oxygen_alarm")
+    assert state is not None
+    assert state.state == "off"
+    assert hass.states.get("switch.owlet_smart_sock_2_base_station") is not None

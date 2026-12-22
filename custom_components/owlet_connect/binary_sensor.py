@@ -64,6 +64,7 @@ LIVE_BINARY_SPECS: tuple[LiveBinarySpec, ...] = (
         "base_station_on", "Base station on", "base_station",
         device_class=BinarySensorDeviceClass.POWER,
     ),
+    LiveBinarySpec("awake", "Awake", "awake"),
     _alarm("Low oxygen alarm", "low_oxygen"),
     _alarm("High oxygen alarm", "high_oxygen"),
     _alarm("Low heart rate alarm", "low_heart_rate"),
@@ -153,6 +154,13 @@ class OwletSockBinarySensor(
                 return None
             return bool(value)
 
+        if spec.kind == "awake":
+            state = metrics.get("ss")
+            if not isinstance(state, (int, float)):
+                return None
+            # 8 = light sleep, 15 = deep sleep -> not awake
+            return int(state) not in (8, 15)
+
         if spec.kind == "alarm":
             raw = metrics.get("alrt")
             if not isinstance(raw, (int, float)):
@@ -201,15 +209,20 @@ async def async_setup_entry(
 ) -> None:
     """Set up Owlet binary sensors."""
     runtime: OwletRuntimeData = entry.runtime_data
-    entities: list[BinarySensorEntity] = []
+    known_profiles: set[str] = set()
 
-    cloud_data = runtime.cloud.data
-    if cloud_data is not None:
-        for profile_id, profile in cloud_data.profile_data.items():
-            if "sessions" in profile.groups:
-                entities.append(
-                    OwletSleepInProgressBinarySensor(runtime, profile_id)
-                )
+    def _add_new_cloud() -> None:
+        data = runtime.cloud.data
+        if data is None:
+            return
+        new_entities: list[BinarySensorEntity] = []
+        for profile_id, profile in data.profile_data.items():
+            if profile_id in known_profiles or "sessions" not in profile.groups:
+                continue
+            known_profiles.add(profile_id)
+            new_entities.append(OwletSleepInProgressBinarySensor(runtime, profile_id))
+        if new_entities:
+            async_add_entities(new_entities)
 
     known_dsns: set[str] = set()
 
@@ -228,8 +241,8 @@ async def async_setup_entry(
 
     # Add profile entities first so their devices exist before sock devices
     # reference them via via_device.
-    if entities:
-        async_add_entities(entities)
+    _add_new_cloud()
+    entry.async_on_unload(runtime.cloud.async_add_listener(_add_new_cloud))
 
     _add_new_socks()
     if runtime.ayla is not None:

@@ -30,6 +30,7 @@ from .coordinator import (
     OwletRuntimeData,
 )
 from .entity import profile_device_info, sock_device_info
+from .extract import SLEEP_STATE_LABELS
 
 
 # ---------------------------------------------------------------------------
@@ -60,7 +61,17 @@ class LiveSensorSpec:
     icon: str | None = None
     enabled_default: bool = True
     diagnostic: bool = False
+    kind: str = "vitals"  # "vitals" | "sleep_state" | "updated_at"
     attribute_key: str | None = None
+    options: tuple[str, ...] | None = None
+
+
+SLEEP_STATE_OPTIONS: tuple[str, ...] = (
+    "unknown",
+    "awake",
+    "light_sleep",
+    "deep_sleep",
+)
 
 
 _MEAS = SensorStateClass.MEASUREMENT
@@ -309,14 +320,20 @@ LIVE_SENSOR_SPECS: tuple[LiveSensorSpec, ...] = (
         icon="mdi:lungs",
     ),
     LiveSensorSpec(
-        "st", "Skin temperature (raw)", state_class=_MEAS,
+        "st", "Skin temperature", unit=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
         icon="mdi:thermometer",
+    ),
+    LiveSensorSpec(
+        "updated_at", "Last reading", device_class=_TIMESTAMP, kind="updated_at",
+        icon="mdi:clock-outline", diagnostic=True,
     ),
     LiveSensorSpec(
         "pi", "Perfusion index", state_class=_MEAS, icon="mdi:chart-bell-curve",
     ),
     LiveSensorSpec(
-        "ss", "Sleep state", icon="mdi:sleep", attribute_key="sleep_state_label",
+        "ss", "Sleep state", device_class=SensorDeviceClass.ENUM, kind="sleep_state",
+        icon="mdi:sleep", options=SLEEP_STATE_OPTIONS,
     ),
     LiveSensorSpec(
         "bp", "Body position", icon="mdi:baby", attribute_key="body_position_label",
@@ -505,7 +522,7 @@ class OwletCloudSensor(_OwletSensorBase, CoordinatorEntity[OwletCloudCoordinator
 
 
 class OwletLiveSensor(_OwletSensorBase, CoordinatorEntity[OwletAylaCoordinator]):
-    """A sensor backed by the sock's Ayla REAL_TIME_VITALS property."""
+    """A sensor backed by the sock's live Ayla properties."""
 
     def __init__(
         self,
@@ -518,6 +535,8 @@ class OwletLiveSensor(_OwletSensorBase, CoordinatorEntity[OwletAylaCoordinator])
         self._runtime = runtime
         self._dsn = dsn
         self._apply_spec(spec)
+        if spec.options is not None:
+            self._attr_options = list(spec.options)
         self._attr_unique_id = f"{runtime.entry_id}_sock_{dsn}_{spec.key}"
 
     @property
@@ -525,21 +544,38 @@ class OwletLiveSensor(_OwletSensorBase, CoordinatorEntity[OwletAylaCoordinator])
         return sock_device_info(self._runtime, self._dsn)
 
     @property
-    def _metrics(self) -> dict[str, Any]:
+    def _sock(self):
         data = self.coordinator.data
-        if not data:
-            return {}
-        sock = data.get(self._dsn)
+        return data.get(self._dsn) if data else None
+
+    @property
+    def _metrics(self) -> dict[str, Any]:
+        sock = self._sock
         return sock.metrics if sock else {}
 
     @property
     def native_value(self) -> Any:
-        return self._metrics.get(self._spec.key)
+        spec = self._spec
+        assert isinstance(spec, LiveSensorSpec)
+        if spec.kind == "updated_at":
+            sock = self._sock
+            return sock.updated_at if sock else None
+        if spec.kind == "sleep_state":
+            code = self._metrics.get("ss")
+            if not isinstance(code, (int, float)):
+                return None
+            return SLEEP_STATE_LABELS.get(int(code), "unknown")
+        return self._metrics.get(spec.key)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         spec = self._spec
-        if not isinstance(spec, LiveSensorSpec) or spec.attribute_key is None:
+        if not isinstance(spec, LiveSensorSpec):
+            return None
+        if spec.kind == "sleep_state":
+            code = self._metrics.get("ss")
+            return {"code": code} if isinstance(code, (int, float)) else None
+        if spec.attribute_key is None:
             return None
         label = self._metrics.get(spec.attribute_key)
         return {"label": label} if label is not None else None
@@ -555,17 +591,31 @@ async def async_setup_entry(
 ) -> None:
     """Set up Owlet cloud and live sock sensors."""
     runtime: OwletRuntimeData = entry.runtime_data
-    entities: list[SensorEntity] = []
 
-    # ----- Cloud sensors, one set per profile -----
-    cloud_data = runtime.cloud.data
-    if cloud_data is not None:
-        for profile_id, profile in cloud_data.profile_data.items():
+    # ----- Cloud sensors: one set per profile, added on demand -----
+    # Entities are created when a profile (or a new data group such as the
+    # camera environment or sleep sessions) first appears, so a failed first
+    # insights request does not permanently hide sensors.
+    cloud_known: dict[str, set[str]] = {}
+
+    def _add_new_cloud() -> None:
+        data = runtime.cloud.data
+        if data is None:
+            return
+        new_entities: list[SensorEntity] = []
+        for profile_id, profile in data.profile_data.items():
+            known = cloud_known.setdefault(profile_id, set())
+            new_groups = profile.groups - known
+            if not new_groups:
+                continue
+            known |= profile.groups
             for spec in CLOUD_SENSOR_SPECS:
-                if spec.group in profile.groups:
-                    entities.append(OwletCloudSensor(runtime, profile_id, spec))
+                if spec.group in new_groups:
+                    new_entities.append(OwletCloudSensor(runtime, profile_id, spec))
+        if new_entities:
+            async_add_entities(new_entities)
 
-    # ----- Live sock sensors, one set per sock DSN -----
+    # ----- Live sock sensors: one set per sock DSN, added on demand -----
     known_dsns: set[str] = set()
 
     def _add_new_socks() -> None:
@@ -583,8 +633,8 @@ async def async_setup_entry(
 
     # Add profile entities first so their devices exist before sock devices
     # reference them via via_device.
-    if entities:
-        async_add_entities(entities)
+    _add_new_cloud()
+    entry.async_on_unload(runtime.cloud.async_add_listener(_add_new_cloud))
 
     _add_new_socks()
     if runtime.ayla is not None:

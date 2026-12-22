@@ -79,7 +79,7 @@ async def test_cli_no_ayla_and_dump(aioclient_mock, monkeypatch, capsys, tmp_pat
     assert dump_file.exists()
     dump = json.loads(dump_file.read_text())
     assert dump["account"]["email"] == "test@example.com"
-    assert dump["profiles"][0]["id"] == "profile-1"
+    assert dump["profiles"][0]["givenName"] == "Emma"
     assert len(dump["profile"]["profile-1"]["insights"]["morningReports"]) == 2
     assert "ayla_devices" not in dump
 

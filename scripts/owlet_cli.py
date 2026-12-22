@@ -153,8 +153,8 @@ async def _async_run(args: argparse.Namespace) -> int:
             print(f"Account record: {len(account)} field(s) | profiles: {len(profiles)} | services: {len(services)}")
 
         for profile in profiles:
-            profile_id = profile.get("id") or profile.get("profileId")
-            if not isinstance(profile_id, str) or not profile_id:
+            profile_id = extract.profile_id(profile)
+            if not profile_id:
                 continue
             raw: dict[str, Any] = {}
             try:
@@ -185,7 +185,7 @@ async def _async_run(args: argparse.Namespace) -> int:
                 sessions = None
 
             metrics, groups = extract.extract_cloud_profile(insights, window, sessions)
-            profile_name = profile.get("name") or profile.get("givenName") or profile_id
+            profile_name = extract.profile_name(profile)
             summary["profiles"][profile_id] = {
                 "name": profile_name,
                 "profileType": profile.get("profileType"),
@@ -229,20 +229,19 @@ async def _async_run(args: argparse.Namespace) -> int:
                         "connection_status": device.get("connection_status"),
                     }
                     try:
-                        props = await ayla_client.async_get_properties(
-                            dsn, ["REAL_TIME_VITALS"]
-                        )
+                        props = await ayla_client.async_get_properties(dsn)
                     except ayla.OwletAylaError as err:
                         entry["error"] = str(err)
                         props = {}
+                    vitals, version = extract.vitals_from_properties(props)
                     prop = props.get("REAL_TIME_VITALS")
                     raw_value = prop.get("value") if isinstance(prop, dict) else None
-                    vitals = extract.parse_realtime_vitals(raw_value)
                     dump["ayla_vitals"][dsn] = {
-                        "property": prop,
-                        "raw_value": raw_value,
+                        "properties": props,
+                        "real_time_vitals": raw_value,
                     }
                     entry["vitals"] = extract.live_metrics(vitals)
+                    entry["sock_version"] = version
                     summary["ayla"][dsn] = entry
                     if not args.json:
                         print(

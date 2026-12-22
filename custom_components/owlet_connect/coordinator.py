@@ -5,8 +5,9 @@ Two coordinators are used:
 * ``OwletCloudCoordinator`` polls the Owlet REST API (profiles, insights,
   sleep window, sleep sessions) every ``cloud_interval`` seconds (default 15
   minutes).
-* ``OwletAylaCoordinator`` polls the Ayla cloud for the sock's
-  ``REAL_TIME_VITALS`` property every ``live_interval`` seconds (default 30).
+* ``OwletAylaCoordinator`` polls the Ayla cloud for the sock's properties
+  (``REAL_TIME_VITALS`` on Smart Sock 3 / Dream Sock, individual properties on
+  Smart Sock 2) every ``live_interval`` seconds (default 30).
 """
 
 from __future__ import annotations
@@ -41,7 +42,16 @@ from .const import (
     DEFAULT_LIVE_INTERVAL,
     DOMAIN,
 )
-from .extract import extract_cloud_profile, live_metrics, parse_dt, parse_realtime_vitals
+from .extract import (
+    extract_cloud_profile,
+    live_metrics,
+    profile_id as _profile_id,
+    profile_name as _profile_name,
+    profile_type as _profile_type,
+    resource_id as _resource_id,
+    vitals_from_properties,
+    vitals_updated_at,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,19 +62,6 @@ def _interval_option(value: Any, default: int) -> int:
     except (TypeError, ValueError):
         return default
     return interval if interval > 0 else default
-
-
-def _profile_name(profile: dict[str, Any]) -> str:
-    for key in ("name", "givenName", "babyNickname"):
-        value = profile.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return "profile"
-
-
-def _profile_type(profile: dict[str, Any]) -> str:
-    value = profile.get("profileType")
-    return value.strip() if isinstance(value, str) and value.strip() else "CHILD"
 
 
 # ---------------------------------------------------------------------------
@@ -109,10 +106,14 @@ class OwletCloudData:
             profiles = service.get("profiles")
             if isinstance(profiles, (list, tuple, set)):
                 for entry in profiles:
-                    if isinstance(entry, str) and entry:
-                        return entry
-                    if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                        return entry["id"]
+                    if isinstance(entry, str) and entry.strip():
+                        return _resource_id(entry, "profiles") or entry.strip()
+                    if isinstance(entry, dict):
+                        pid = entry.get("id") or _resource_id(
+                            entry.get("name"), "profiles"
+                        )
+                        if isinstance(pid, str) and pid:
+                            return pid
         return None
 
 
@@ -128,6 +129,7 @@ class SockData:
     vitals: dict[str, Any] | None = None
     metrics: dict[str, Any] = field(default_factory=dict)
     updated_at: datetime | None = None
+    version: int | None = None
 
 
 @dataclass
@@ -166,6 +168,41 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         )
         self.client = client
 
+    async def _async_fetch_insights(
+        self,
+        profile_id: str,
+        *,
+        time_zone: str,
+        temperature_unit: str,
+        today: Any,
+    ) -> dict[str, Any] | None:
+        try:
+            return await self.client.async_get_insights(
+                profile_id,
+                time_zone=time_zone,
+                start_date=today - timedelta(days=7),
+                end_date=today,
+                temperature_unit=temperature_unit,
+            )
+        except OwletApiError as err:
+            if err.status != 400:
+                raise
+            # Some accounts reject the extended parameter set (morning report
+            # date range / sleepSummary / cryReports). Retry with the smaller
+            # set understood by older app versions.
+            _LOGGER.debug(
+                "Insights request for %s was rejected (%s); retrying with reduced parameters",
+                profile_id,
+                err,
+            )
+            return await self.client.async_get_insights(
+                profile_id,
+                time_zone=time_zone,
+                end_date=today,
+                temperature_unit=temperature_unit,
+                include_extras=False,
+            )
+
     async def _async_load_profile(
         self,
         profile: dict[str, Any],
@@ -174,8 +211,9 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         temperature_unit: str,
         today: Any,
     ) -> tuple[str, ProfileCloud] | None:
-        profile_id = profile.get("id") or profile.get("profileId")
-        if not isinstance(profile_id, str) or not profile_id:
+        profile_id = _profile_id(profile)
+        if not profile_id:
+            _LOGGER.debug("Skipping profile without a usable id: %s", profile)
             return None
 
         previous = self.data.profile_data.get(profile_id) if self.data else None
@@ -186,12 +224,11 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         sessions: Any = None
 
         try:
-            insights = await self.client.async_get_insights(
+            insights = await self._async_fetch_insights(
                 profile_id,
                 time_zone=time_zone,
-                start_date=today - timedelta(days=7),
-                end_date=today,
                 temperature_unit=temperature_unit,
+                today=today,
             )
         except OwletApiError as err:
             _LOGGER.warning(
@@ -244,20 +281,47 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             if self.hass.config.units.temperature_unit == UnitOfTemperature.CELSIUS
             else "F"
         )
+        previous_services = self.data.services if self.data else []
+        previous_devices = self.data.devices if self.data else []
+        previous_profiles = self.data.profiles if self.data else []
 
         try:
-            account, profiles, services, devices = await asyncio.gather(
-                self.client.async_get_account(),
-                self.client.async_get_profiles(),
-                self.client.async_get_services(),
-                self.client.async_get_devices(),
-            )
+            account = await self.client.async_get_account()
         except OwletAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
-        except OwletAccountNotFoundError as err:
-            raise UpdateFailed(str(err)) from err
+        except (OwletAccountNotFoundError, OwletApiError) as err:
+            # The account record is informational only; the account id is the
+            # Firebase UID, so carry on without it.
+            _LOGGER.warning("Could not fetch the Owlet account record: %s", err)
+            account = self.data.account if self.data else {}
+
+        try:
+            profiles = await self.client.async_get_profiles()
+        except OwletAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
         except OwletApiError as err:
-            raise UpdateFailed(str(err)) from err
+            _LOGGER.warning(
+                "Could not fetch Owlet profiles (%s); keeping %d previous profile(s)",
+                err,
+                len(previous_profiles),
+            )
+            profiles = previous_profiles
+
+        try:
+            services = await self.client.async_get_services()
+        except OwletAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except OwletApiError as err:
+            _LOGGER.warning("Could not fetch Owlet services: %s", err)
+            services = previous_services
+
+        try:
+            devices = await self.client.async_get_devices()
+        except OwletAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except OwletApiError as err:
+            _LOGGER.warning("Could not fetch Owlet devices: %s", err)
+            devices = previous_devices
 
         try:
             results = await asyncio.gather(
@@ -289,7 +353,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
 
 
 class OwletAylaCoordinator(DataUpdateCoordinator[dict[str, SockData]]):
-    """Poll Ayla for the sock REAL_TIME_VITALS property."""
+    """Poll Ayla for the sock properties and derive its live vitals."""
 
     config_entry: ConfigEntry
 
@@ -312,9 +376,7 @@ class OwletAylaCoordinator(DataUpdateCoordinator[dict[str, SockData]]):
         self.client = client
 
     @staticmethod
-    def _looks_like_sock(device: dict[str, Any], vitals: dict[str, Any] | None) -> bool:
-        if vitals is not None:
-            return True
+    def _looks_like_sock(device: dict[str, Any]) -> bool:
         text = " ".join(
             str(device.get(key) or "")
             for key in ("oem_model", "model", "product_name", "oem")
@@ -328,22 +390,19 @@ class OwletAylaCoordinator(DataUpdateCoordinator[dict[str, SockData]]):
         if not isinstance(dsn, str) or not dsn:
             return None
 
-        vitals: dict[str, Any] | None = None
-        updated_at: datetime | None = None
         try:
-            props = await self.client.async_get_properties(dsn, ["REAL_TIME_VITALS"])
+            # Fetch all properties: APP_ACTIVE is posted first (keeps the live
+            # stream going) and the response contains REAL_TIME_VITALS on
+            # Smart Sock 3 / Dream Sock or the individual V2 properties.
+            props = await self.client.async_get_properties(dsn)
         except OwletAylaAuthError as err:
             raise UpdateFailed(str(err)) from err
         except OwletAylaError as err:
             _LOGGER.debug("Could not fetch Ayla properties for %s: %s", dsn, err)
             props = {}
 
-        prop = props.get("REAL_TIME_VITALS")
-        if isinstance(prop, dict):
-            vitals = parse_realtime_vitals(prop.get("value"))
-            updated_at = parse_dt(prop.get("data_updated_at"))
-
-        if not self._looks_like_sock(device, vitals):
+        vitals, version = vitals_from_properties(props)
+        if vitals is None and not self._looks_like_sock(device):
             return None
 
         return dsn, SockData(
@@ -351,7 +410,8 @@ class OwletAylaCoordinator(DataUpdateCoordinator[dict[str, SockData]]):
             device=device,
             vitals=vitals,
             metrics=live_metrics(vitals),
-            updated_at=updated_at,
+            updated_at=vitals_updated_at(props),
+            version=version,
         )
 
     async def _async_update_data(self) -> dict[str, SockData]:

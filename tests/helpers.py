@@ -14,6 +14,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 from .conftest import (
     ACCOUNT,
     AYLA_DEVICES,
+    AYLA_PROPERTIES,
     AYLA_TOKEN,
     DEVICES,
     FIREBASE_SIGNIN,
@@ -48,8 +49,18 @@ TOKEN_SIGN_IN_URL = (
     "https://user-field-1a2039d9.aylanetworks.com/api/v1/token_sign_in"
 )
 AYLA_DEVICES_URL = "https://ads-field-1a2039d9.aylanetworks.com/apiv1/devices.json"
+ADS_DEVICE = "https://ads-field-1a2039d9.aylanetworks.com/apiv1/dsns/A1B2C3D4"
+AYLA_PROPS_URL = f"{ADS_DEVICE}/properties.json"
 AYLA_PROPS_RE = re.compile(
-    r"https://ads-field-1a2039d9\.aylanetworks\.com/apiv1/dsns/A1B2C3D4/properties\.json\?.*"
+    r"https://ads-field-1a2039d9\.aylanetworks\.com/apiv1/dsns/A1B2C3D4/properties\.json(\?.*)?$"
+)
+AYLA_ACTIVATE_URL = f"{ADS_DEVICE}/properties/APP_ACTIVE/datapoints.json"
+AYLA_BASE_STATION_CMD_URL = f"{ADS_DEVICE}/properties/BASE_STATION_ON_CMD/datapoints.json"
+AYLA_DEVICE_PROPS_URL = re.compile(
+    r"https://ads-field-1a2039d9\.aylanetworks\.com/apiv1/dsns/([^/]+)/properties\.json(\?.*)?$"
+)
+AYLA_ACTIVATE_RE = re.compile(
+    r"https://ads-field-1a2039d9\.aylanetworks\.com/apiv1/dsns/([^/]+)/properties/APP_ACTIVE/datapoints\.json$"
 )
 
 
@@ -70,34 +81,40 @@ def sequence(*responses: dict[str, Any]) -> Callable[..., Any]:
     return side_effect
 
 
-def register_cloud(mock: AiohttpClientMocker) -> None:
+def register_cloud(mock: AiohttpClientMocker, *, insights: dict | None = None) -> None:
     """Register all Owlet REST + Firebase auth responses (reusable)."""
     mock.post(IDENTITY_RE, json=FIREBASE_SIGNIN)
     mock.get(ACCOUNT_URL, json=ACCOUNT)
     mock.get(PROFILES_URL, json={"profiles": PROFILES})
     mock.get(SERVICES_URL, json={"services": SERVICES})
     mock.get(DEVICES_URL, json={"devices": DEVICES})
-    mock.get(INSIGHTS_RE, json=INSIGHTS)
+    mock.get(INSIGHTS_RE, json=insights if insights is not None else INSIGHTS)
     mock.get(SLEEP_WINDOW_URL, json=SLEEP_WINDOW)
     mock.get(SLEEP_SESSIONS_RE, json=SLEEP_SESSIONS)
 
 
 def register_ayla(mock: AiohttpClientMocker, vitals: dict | None = None) -> None:
-    """Register all Ayla responses (reusable)."""
+    """Register all Ayla responses for the Dream Sock device (reusable)."""
     if vitals is None:
         vitals = VITALS
+    props = [
+        {
+            "property": {
+                "name": "REAL_TIME_VITALS",
+                "value": json.dumps(vitals),
+                "data_updated_at": "2026-12-22T10:00:00Z",
+            }
+        },
+        {"property": {"name": "APP_ACTIVE", "value": 1}},
+    ]
     mock.get(MINI_URL, json={"mini_token": "mini-token-1"})
     mock.post(TOKEN_SIGN_IN_URL, json=AYLA_TOKEN)
     mock.get(AYLA_DEVICES_URL, json=AYLA_DEVICES)
-    mock.get(
-        AYLA_PROPS_RE,
-        json=[
-            {
-                "property": {
-                    "name": "REAL_TIME_VITALS",
-                    "value": json.dumps(vitals),
-                    "data_updated_at": "2026-12-22T10:00:00Z",
-                }
-            }
-        ],
+    mock.post(AYLA_ACTIVATE_RE, json={"datapoint": {"value": 1}})
+    mock.post(
+        re.compile(
+            r"https://ads-field-1a2039d9\.aylanetworks\.com/apiv1/dsns/A1B2C3D4/properties/BASE_STATION_ON_CMD/datapoints\.json$"
+        ),
+        json={"datapoint": {"value": 1}},
     )
+    mock.get(AYLA_PROPS_URL, json=props)

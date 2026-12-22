@@ -32,13 +32,17 @@ ACCOUNT = {
     "phoneNumber": None,
 }
 
+# Real Owlet v2 profile payloads have no "id" field: the profile id is the
+# last segment of the resource-style "name" field
+# ("accounts/{accountKey}/profiles/{profileId}") and the display name comes
+# from givenName / firstName.
 PROFILES = [
     {
-        "id": "profile-1",
-        "name": "Emma",
+        "name": "accounts/acct-key-1/profiles/profile-1",
         "givenName": "Emma",
         "profileType": "CHILD",
         "birthdate": "2026-08-01",
+        "dueDate": None,
         "isFirstChild": True,
         "gender": "FEMALE",
         "nicuStay": False,
@@ -52,10 +56,10 @@ PROFILES = [
 SERVICES = [
     {
         "serviceType": "SOCK",
-        "device": {"dsn": "A1B2C3D4", "deviceType": "DreamSock"},
+        "device": {"dsn": "A1B2C3D4", "firmwareVersion": "2.1.0", "deviceType": "DreamSock"},
         "displayName": "Emma's Sock",
-        "name": "sock",
-        "profiles": ["profile-1"],
+        "name": "accounts/acct-key-1/services/service-1",
+        "profiles": ["accounts/acct-key-1/profiles/profile-1"],
     }
 ]
 
@@ -325,7 +329,58 @@ AYLA_PROPERTIES = [
             "read_only": True,
             "direction": "output",
         }
+    },
+    {
+        "property": {
+            "name": "APP_ACTIVE",
+            "value": 1,
+            "base_type": "integer",
+        }
+    },
+    {
+        "property": {
+            "name": "BASE_STATION_ON_CMD",
+            "value": "",
+            "base_type": "string",
+        }
+    },
+]
+
+# Smart Sock 2 style device: individual properties instead of REAL_TIME_VITALS.
+AYLA_DEVICES_V2 = [
+    {
+        "device": {
+            "dsn": "V2SOCK01",
+            "oem_model": "SMARTSOCK2",
+            "model": "SmartSock 2",
+            "product_name": "Owlet Smart Sock 2",
+            "sw_version": "1.4.2",
+            "connection_status": "Online",
+            "key": 22222,
+            "oem": "owlet",
+        }
     }
+]
+
+AYLA_PROPERTIES_V2 = [
+    {"property": {"name": "HEART_RATE", "value": 118, "data_updated_at": "2026-12-22T10:00:00Z"}},
+    {"property": {"name": "OXYGEN_LEVEL", "value": 97, "data_updated_at": "2026-12-22T10:00:05Z"}},
+    {"property": {"name": "BATT_LEVEL", "value": 64, "data_updated_at": "2026-12-22T09:59:00Z"}},
+    {"property": {"name": "MOVEMENT", "value": 2}},
+    {"property": {"name": "CHARGE_STATUS", "value": 0}},
+    {"property": {"name": "BASE_STATION_ON", "value": 1}},
+    {"property": {"name": "SOCK_CONNECTION", "value": 1}},
+    {"property": {"name": "OTA_STATUS", "value": 0}},
+    {"property": {"name": "BLE_RSSI", "value": -70}},
+    {"property": {"name": "oem_sock_version", "value": "1.4.2"}},
+    {"property": {"name": "LOW_OX_ALRT", "value": 0}},
+    {"property": {"name": "HIGH_OX_ALRT", "value": 0}},
+    {"property": {"name": "LOW_HR_ALRT", "value": 1}},
+    {"property": {"name": "HIGH_HR_ALRT", "value": 0}},
+    {"property": {"name": "SOCK_DISCON_ALRT", "value": 0}},
+    {"property": {"name": "SOCK_OFF", "value": 0}},
+    {"property": {"name": "LOW_BATT_ALRT", "value": 0}},
+    {"property": {"name": "LOST_POWER_ALRT", "value": 0}},
 ]
 
 FIREBASE_SIGNIN = {

@@ -72,7 +72,9 @@ def sock_device_info(runtime: OwletRuntimeData, dsn: str) -> DeviceInfo:
     cloud = runtime.cloud.data
     if cloud is not None:
         profile_id = cloud.profile_id_for_dsn(dsn)
-        if profile_id:
+        # Only link to the profile device if that profile is known (its device
+        # entry is created together with the profile's entities).
+        if profile_id and profile_id in cloud.profile_data:
             via = profile_device_id(runtime, profile_id)
 
     info = DeviceInfo(

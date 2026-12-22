@@ -12,7 +12,7 @@ from dataclasses import dataclass
 DOMAIN = "owlet_connect"
 NAME = "Owlet Connect"
 MANUFACTURER = "Owlet"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 CONFIGURATION_URL = "https://owletcare.com"
 
@@ -57,6 +57,9 @@ class OwletEnvironment:
     ayla_app_secret: str
     # AWS Kinesis Video region used for this environment
     kvs_region: str
+    # Alternative Ayla app identities tried if the primary one is rejected by
+    # token_sign_in (e.g. the Owlet Care app identity for the same Ayla cloud).
+    ayla_fallback_apps: tuple[tuple[str, str], ...] = ()
 
 
 ENVIRONMENTS: dict[str, OwletEnvironment] = {
@@ -71,6 +74,10 @@ ENVIRONMENTS: dict[str, OwletEnvironment] = {
         ayla_app_id="owlet-dream-app-Qg-id",
         ayla_app_secret="owlet-dream-app-EoSrt1LxspaBFtRZs4OEMhG148Q",
         kvs_region="us-east-2",
+        ayla_fallback_apps=(
+            # Owlet Care 3.25.0 "Field / Prod" identity (phone app, same Ayla cloud)
+            ("sso-prod-3g-id", "sso-prod-UEjtnPCtFfjdwIwxqnC0OipxRFU"),
+        ),
     ),
     REGION_EU: OwletEnvironment(
         key=REGION_EU,

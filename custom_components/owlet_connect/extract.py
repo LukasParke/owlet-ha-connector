@@ -49,8 +49,8 @@ LIVE_VITAL_KEYS: tuple[str, ...] = (
 SLEEP_STATE_LABELS: dict[int, str] = {
     0: "unknown",
     1: "awake",
-    8: "light",
-    15: "deep",
+    8: "light_sleep",
+    15: "deep_sleep",
 }
 
 # Sock body-position codes (ON_BACK, SIDE, TUMMY, MOVING, NO_DATA, UNDETECTED).
@@ -230,11 +230,173 @@ def live_metrics(vitals: dict[str, Any] | None) -> dict[str, Any]:
 
     state = to_num(vitals.get("ss"))
     if state is not None:
-        metrics["sleep_state_label"] = SLEEP_STATE_LABELS.get(int(state))
+        metrics["sleep_state_label"] = SLEEP_STATE_LABELS.get(int(state), "unknown")
     position = to_num(vitals.get("bp"))
     if position is not None:
         metrics["body_position_label"] = BODY_POSITION_LABELS.get(int(position))
     return metrics
+
+
+# Smart Sock 2 devices do not report REAL_TIME_VITALS; each vital is a
+# separate Ayla property instead.
+V2_VITAL_PROPERTIES: dict[str, str] = {
+    "hr": "HEART_RATE",
+    "ox": "OXYGEN_LEVEL",
+    "bat": "BATT_LEVEL",
+    "mv": "MOVEMENT",
+    "chg": "CHARGE_STATUS",
+    "bso": "BASE_STATION_ON",
+    "sc": "SOCK_CONNECTION",
+    "ota": "OTA_STATUS",
+    "rsi": "BLE_RSSI",
+}
+
+# Boolean alert properties of older socks mapped onto the alrt bit mask.
+V2_ALERT_PROPERTIES: dict[str, str] = {
+    "LOW_OX_ALRT": "low_oxygen",
+    "HIGH_OX_ALRT": "high_oxygen",
+    "LOW_HR_ALRT": "low_heart_rate",
+    "HIGH_HR_ALRT": "high_heart_rate",
+    "SOCK_DISCON_ALRT": "sensor_disconnected",
+    "SOCK_OFF": "sensor_off",
+    "LOW_BATT_ALRT": "low_sensor_battery",
+    "LOST_POWER_ALRT": "base_power_loss",
+}
+
+# Raw Ayla properties whose data_updated_at reflects a fresh vitals reading.
+FRESHNESS_PROPERTIES: tuple[str, ...] = (
+    "REAL_TIME_VITALS",
+    "HEART_RATE",
+    "OXYGEN_LEVEL",
+    "BATT_LEVEL",
+    "CHARGE_STATUS",
+)
+
+
+def _prop_number(value: Any) -> int | float | None:
+    if isinstance(value, bool):
+        return int(value)
+    return to_num(value)
+
+
+def vitals_from_properties(
+    properties: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, int | None]:
+    """Normalise raw Ayla properties into a REAL_TIME_VITALS-like dict.
+
+    Returns ``(vitals, version)``: version 3 when ``REAL_TIME_VITALS`` is
+    present (Smart Sock 3 / Dream Sock), version 2 when the device reports the
+    individual Smart Sock 2 properties. Returns ``(None, None)`` for
+    non-sock devices.
+    """
+    if not isinstance(properties, dict):
+        return None, None
+
+    real_time = properties.get("REAL_TIME_VITALS")
+    if isinstance(real_time, dict):
+        vitals = parse_realtime_vitals(real_time.get("value"))
+        if vitals is not None:
+            return vitals, 3
+
+    v2: dict[str, Any] = {}
+    for key, prop_name in V2_VITAL_PROPERTIES.items():
+        prop = properties.get(prop_name)
+        if not isinstance(prop, dict):
+            continue
+        num = _prop_number(prop.get("value"))
+        if num is None:
+            continue
+        if key == "bso":
+            num = 1 if num else 0
+        v2[key] = num
+    if not v2:
+        return None, None
+
+    hw = properties.get("oem_sock_version")
+    if isinstance(hw, dict) and isinstance(hw.get("value"), str) and hw["value"]:
+        v2["hw"] = hw["value"]
+
+    mask = 0
+    for prop_name, bit_name in V2_ALERT_PROPERTIES.items():
+        prop = properties.get(prop_name)
+        if isinstance(prop, dict) and _prop_number(prop.get("value")):
+            mask |= ALARM_BITS[bit_name]
+    if mask:
+        v2["alrt"] = mask
+    return v2, 2
+
+
+def vitals_updated_at(properties: dict[str, Any] | None) -> datetime | None:
+    """Return when the sock last reported readings (max data_updated_at)."""
+    if not isinstance(properties, dict):
+        return None
+    best: datetime | None = None
+    for name in FRESHNESS_PROPERTIES:
+        prop = properties.get(name)
+        if not isinstance(prop, dict):
+            continue
+        parsed = parse_dt(prop.get("data_updated_at"))
+        if parsed is not None and (best is None or parsed > best):
+            best = parsed
+    return best
+
+
+# ---------------------------------------------------------------------------
+# Owlet v2 resource helpers
+# ---------------------------------------------------------------------------
+def resource_id(value: Any, kind: str) -> str | None:
+    """Extract the id from an Owlet resource name.
+
+    Owlet v2 resources use AIP-style names: the profile ``name`` field is
+    ``accounts/{accountKey}/profiles/{profileId}`` (and services are
+    ``accounts/{accountKey}/services/{serviceId}``). ``kind`` is the plural
+    resource segment, e.g. ``"profiles"`` or ``"services"``.
+    """
+    if not isinstance(value, str):
+        return None
+    parts = [part for part in value.strip().split("/") if part]
+    if len(parts) < 2:
+        return None
+    for index in range(len(parts) - 1):
+        if parts[index] == kind:
+            return parts[index + 1]
+    return parts[-1]
+
+
+def profile_id(profile: dict[str, Any]) -> str | None:
+    """Return the profile id of an Owlet v2 profile payload.
+
+    The API model has no ``id`` field: the profile id is the last segment of
+    the resource ``name`` (``accounts/{accountKey}/profiles/{profileId}``).
+    Explicit id fields are still honoured in case Owlet adds one.
+    """
+    for key in ("id", "profileId", "uuid"):
+        value = profile.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return resource_id(profile.get("name"), "profiles")
+
+
+def profile_name(profile: dict[str, Any]) -> str:
+    """Return a human friendly name for a profile.
+
+    ``name`` is the resource path for v2 profiles, so the child's or parent's
+    actual name comes from ``givenName`` / ``firstName`` / ``babyNickname``.
+    """
+    for key in ("givenName", "firstName", "babyNickname"):
+        value = profile.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    name = profile.get("name")
+    if isinstance(name, str) and "/" not in name and name.strip():
+        return name.strip()
+    return "profile"
+
+
+def profile_type(profile: dict[str, Any]) -> str:
+    """Return the profile type (``CHILD`` / ``PREGNANCY``)."""
+    value = profile.get("profileType")
+    return value.strip() if isinstance(value, str) and value.strip() else "CHILD"
 
 
 # ---------------------------------------------------------------------------
