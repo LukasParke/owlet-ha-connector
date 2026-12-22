@@ -1,11 +1,15 @@
-"""Shared aioresponses mock registrations for integration / CLI tests."""
+"""Shared request mocks (Home Assistant ``aioclient_mock``) for tests."""
 
 from __future__ import annotations
 
 import json
 import re
+from typing import Any, Callable
 
-from aioresponses import aioresponses
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
 
 from .conftest import (
     ACCOUNT,
@@ -28,48 +32,66 @@ PROFILES_URL = f"{PROD}/v2/accounts/{UID}/profiles"
 SERVICES_URL = f"{PROD}/v2/accounts/{UID}/services"
 DEVICES_URL = f"{PROD}/v2/accounts/{UID}/devices"
 INSIGHTS_RE = re.compile(
-    rf"https://accounts\.owletdata\.com/v2/accounts/{UID}/profiles/profile-1/insights.*"
+    rf"https://accounts\.owletdata\.com/v2/accounts/{UID}/profiles/profile-1/insights\?.*"
 )
 SLEEP_WINDOW_URL = f"{PROD}/v2/accounts/{UID}/profiles/profile-1/sleep-window"
 SLEEP_SESSIONS_RE = re.compile(
-    rf"https://accounts\.owletdata\.com/v1/accounts/{UID}/profiles/profile-1/sleep-sessions.*"
+    rf"https://accounts\.owletdata\.com/v1/accounts/{UID}/profiles/profile-1/sleep-sessions\?.*"
 )
 
 IDENTITY_RE = re.compile(
-    r"https://identitytoolkit\.googleapis\.com/v1/accounts:signInWithPassword"
+    r"https://identitytoolkit\.googleapis\.com/v1/accounts:signInWithPassword\?.*"
 )
+TOKEN_RE = re.compile(r"https://securetoken\.googleapis\.com/v1/token\?.*")
 MINI_URL = "https://ayla-sso.owletdata.com/mini/"
 TOKEN_SIGN_IN_URL = (
     "https://user-field-1a2039d9.aylanetworks.com/api/v1/token_sign_in"
 )
 AYLA_DEVICES_URL = "https://ads-field-1a2039d9.aylanetworks.com/apiv1/devices.json"
 AYLA_PROPS_RE = re.compile(
-    r"https://ads-field-1a2039d9\.aylanetworks\.com/apiv1/dsns/A1B2C3D4/properties\.json.*"
+    r"https://ads-field-1a2039d9\.aylanetworks\.com/apiv1/dsns/A1B2C3D4/properties\.json\?.*"
 )
 
 
-def register_cloud(mocked: aioresponses) -> None:
-    """Register all Owlet REST + Firebase auth responses (repeatable)."""
-    mocked.post(IDENTITY_RE, payload=FIREBASE_SIGNIN, repeat=True)
-    mocked.get(ACCOUNT_URL, payload=ACCOUNT, repeat=True)
-    mocked.get(PROFILES_URL, payload={"profiles": PROFILES}, repeat=True)
-    mocked.get(SERVICES_URL, payload={"services": SERVICES}, repeat=True)
-    mocked.get(DEVICES_URL, payload={"devices": DEVICES}, repeat=True)
-    mocked.get(INSIGHTS_RE, payload=INSIGHTS, repeat=True)
-    mocked.get(SLEEP_WINDOW_URL, payload=SLEEP_WINDOW, repeat=True)
-    mocked.get(SLEEP_SESSIONS_RE, payload=SLEEP_SESSIONS, repeat=True)
+def sequence(*responses: dict[str, Any]) -> Callable[..., Any]:
+    """Build an ``aioclient_mock`` side_effect returning responses in order.
+
+    Each item is a kwargs dict for ``AiohttpClientMockResponse`` (e.g.
+    ``{"json": {...}}``, ``{"status": 401, "json": {...}}``).
+    """
+    items = list(responses)
+
+    async def side_effect(method: str, url: Any, data: Any):
+        if not items:
+            raise AssertionError(f"Unexpected extra request: {method} {url}")
+        kwargs = items.pop(0)
+        return AiohttpClientMockResponse(method=method, url=url, **kwargs)
+
+    return side_effect
 
 
-def register_ayla(mocked: aioresponses, vitals: dict | None = None) -> None:
-    """Register all Ayla responses (repeatable)."""
+def register_cloud(mock: AiohttpClientMocker) -> None:
+    """Register all Owlet REST + Firebase auth responses (reusable)."""
+    mock.post(IDENTITY_RE, json=FIREBASE_SIGNIN)
+    mock.get(ACCOUNT_URL, json=ACCOUNT)
+    mock.get(PROFILES_URL, json={"profiles": PROFILES})
+    mock.get(SERVICES_URL, json={"services": SERVICES})
+    mock.get(DEVICES_URL, json={"devices": DEVICES})
+    mock.get(INSIGHTS_RE, json=INSIGHTS)
+    mock.get(SLEEP_WINDOW_URL, json=SLEEP_WINDOW)
+    mock.get(SLEEP_SESSIONS_RE, json=SLEEP_SESSIONS)
+
+
+def register_ayla(mock: AiohttpClientMocker, vitals: dict | None = None) -> None:
+    """Register all Ayla responses (reusable)."""
     if vitals is None:
         vitals = VITALS
-    mocked.get(MINI_URL, payload={"mini_token": "mini-token-1"}, repeat=True)
-    mocked.post(TOKEN_SIGN_IN_URL, payload=AYLA_TOKEN, repeat=True)
-    mocked.get(AYLA_DEVICES_URL, payload=AYLA_DEVICES, repeat=True)
-    mocked.get(
+    mock.get(MINI_URL, json={"mini_token": "mini-token-1"})
+    mock.post(TOKEN_SIGN_IN_URL, json=AYLA_TOKEN)
+    mock.get(AYLA_DEVICES_URL, json=AYLA_DEVICES)
+    mock.get(
         AYLA_PROPS_RE,
-        payload=[
+        json=[
             {
                 "property": {
                     "name": "REAL_TIME_VITALS",
@@ -78,5 +100,4 @@ def register_ayla(mocked: aioresponses, vitals: dict | None = None) -> None:
                 }
             }
         ],
-        repeat=True,
     )

@@ -1,13 +1,14 @@
-"""End-to-end test of the standalone CLI script (scripts/owlet_cli.py)."""
+"""End-to-end tests of the standalone CLI script (scripts/owlet_cli.py)."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import json
 import pathlib
 
-from aioresponses import aioresponses
+import aiohttp
 
 from .helpers import register_ayla, register_cloud
 
@@ -33,11 +34,21 @@ def _args(**overrides) -> argparse.Namespace:
     return argparse.Namespace(**values)
 
 
-async def test_cli_json_summary(capsys):
-    with aioresponses() as mocked:
-        register_cloud(mocked)
-        register_ayla(mocked)
-        rc = await owlet_cli._async_run(_args())
+def _patch_session(monkeypatch, aioclient_mock) -> None:
+    """Make owlet_cli's aiohttp.ClientSession(...) use the mocked session."""
+
+    def factory(*args, **kwargs):
+        return aioclient_mock.create_session(asyncio.get_running_loop())
+
+    monkeypatch.setattr(aiohttp, "ClientSession", factory)
+
+
+async def test_cli_json_summary(aioclient_mock, monkeypatch, capsys):
+    _patch_session(monkeypatch, aioclient_mock)
+    register_cloud(aioclient_mock)
+    register_ayla(aioclient_mock)
+
+    rc = await owlet_cli._async_run(_args())
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["uid"] == "uid-123456"
@@ -53,13 +64,14 @@ async def test_cli_json_summary(capsys):
     assert ayla_entry["vitals"]["alarm_flags"]["sensor_disconnected"] is True
 
 
-async def test_cli_no_ayla_and_dump(capsys, tmp_path):
+async def test_cli_no_ayla_and_dump(aioclient_mock, monkeypatch, capsys, tmp_path):
+    _patch_session(monkeypatch, aioclient_mock)
+    register_cloud(aioclient_mock)
     dump_file = tmp_path / "dump.json"
-    with aioresponses() as mocked:
-        register_cloud(mocked)
-        rc = await owlet_cli._async_run(
-            _args(no_ayla=True, json=False, dump=str(dump_file))
-        )
+
+    rc = await owlet_cli._async_run(
+        _args(no_ayla=True, json=False, dump=str(dump_file))
+    )
     assert rc == 0
     captured = capsys.readouterr().out
     assert "Signed in" in captured

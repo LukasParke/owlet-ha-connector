@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
-import aiohttp
 import pytest
 
 
@@ -15,15 +15,11 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 
 
 @pytest.fixture
-async def api_session():
-    """aiohttp session for pure-client tests.
-
-    Uses the threaded resolver so no pycares shutdown thread is left behind
-    (pytest-homeassistant-custom-component checks for lingering threads).
-    """
-    connector = aiohttp.TCPConnector(resolver=aiohttp.ThreadedResolver())
-    async with aiohttp.ClientSession(connector=connector) as session:
-        yield session
+async def api_session(aioclient_mock):
+    """aiohttp ClientSession whose transport is the aioclient_mock mocker."""
+    session = aioclient_mock.create_session(asyncio.get_running_loop())
+    yield session
+    await session.close()
 
 
 # ---------------------------------------------------------------------------

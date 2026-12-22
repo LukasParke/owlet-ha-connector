@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from aioresponses import aioresponses
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -58,22 +57,21 @@ def _make_entry(**kwargs) -> MockConfigEntry:
 # ---------------------------------------------------------------------------
 # Config flow
 # ---------------------------------------------------------------------------
-async def test_config_flow_creates_entry(hass: HomeAssistant):
-    with aioresponses() as mocked:
-        _register_cloud(mocked)
-        _register_ayla(mocked)
+async def test_config_flow_creates_entry(hass: HomeAssistant, aioclient_mock):
+    _register_cloud(aioclient_mock)
+    _register_ayla(aioclient_mock)
 
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
-        assert result["type"] is FlowResultType.FORM
-        assert result["step_id"] == "user"
-        assert "email" in result["data_schema"].schema
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    assert "email" in result["data_schema"].schema
 
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], user_input=USER_INPUT
-        )
-        await hass.async_block_till_done()
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input=USER_INPUT
+    )
+    await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Owlet (test@example.com)"
@@ -83,62 +81,58 @@ async def test_config_flow_creates_entry(hass: HomeAssistant):
     assert entry.state is config_entries.ConfigEntryState.LOADED
 
 
-async def test_config_flow_invalid_auth(hass: HomeAssistant):
-    with aioresponses() as mocked:
-        mocked.post(
-            IDENTITY_RE,
-            status=400,
-            payload={"error": {"message": "INVALID_LOGIN_CREDENTIALS"}},
-        )
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], user_input=USER_INPUT
-        )
+async def test_config_flow_invalid_auth(hass: HomeAssistant, aioclient_mock):
+    aioclient_mock.post(
+        IDENTITY_RE,
+        status=400,
+        json={"error": {"message": "INVALID_LOGIN_CREDENTIALS"}},
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input=USER_INPUT
+    )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_auth"}
 
 
-async def test_config_flow_account_not_found(hass: HomeAssistant):
-    with aioresponses() as mocked:
-        mocked.post(IDENTITY_RE, payload=FIREBASE_SIGNIN)
-        mocked.get(ACCOUNT_URL, status=404, payload={"message": "not found"})
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], user_input=USER_INPUT
-        )
+async def test_config_flow_account_not_found(hass: HomeAssistant, aioclient_mock):
+    aioclient_mock.post(IDENTITY_RE, json=FIREBASE_SIGNIN)
+    aioclient_mock.get(ACCOUNT_URL, status=404, json={"message": "not found"})
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input=USER_INPUT
+    )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "account_not_found"}
 
 
-async def test_config_flow_cannot_connect(hass: HomeAssistant):
-    with aioresponses() as mocked:
-        mocked.post(IDENTITY_RE, status=503, payload={"error": {"message": "BACKEND"}})
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], user_input=USER_INPUT
-        )
+async def test_config_flow_cannot_connect(hass: HomeAssistant, aioclient_mock):
+    aioclient_mock.post(IDENTITY_RE, status=503, json={"error": {"message": "BACKEND"}})
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input=USER_INPUT
+    )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "cannot_connect"}
 
 
-async def test_config_flow_already_configured(hass: HomeAssistant):
+async def test_config_flow_already_configured(hass: HomeAssistant, aioclient_mock):
     entry = _make_entry()
     entry.add_to_hass(hass)
-    with aioresponses() as mocked:
-        _register_cloud(mocked)
-        _register_ayla(mocked)
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], user_input=USER_INPUT
-        )
+    _register_cloud(aioclient_mock)
+    _register_ayla(aioclient_mock)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input=USER_INPUT
+    )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
 
@@ -146,15 +140,14 @@ async def test_config_flow_already_configured(hass: HomeAssistant):
 # ---------------------------------------------------------------------------
 # Setup and entities
 # ---------------------------------------------------------------------------
-async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant):
+async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant, aioclient_mock):
     entry = _make_entry()
     entry.add_to_hass(hass)
 
-    with aioresponses() as mocked:
-        _register_cloud(mocked)
-        _register_ayla(mocked)
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+    _register_cloud(aioclient_mock)
+    _register_ayla(aioclient_mock)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
 
     assert entry.state is config_entries.ConfigEntryState.LOADED
 
@@ -279,16 +272,15 @@ async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant):
     assert state.state == "off"
 
 
-async def test_red_alarms_are_decoded(hass: HomeAssistant):
+async def test_red_alarms_are_decoded(hass: HomeAssistant, aioclient_mock):
     entry = _make_entry()
     entry.add_to_hass(hass)
     vitals = {**VITALS, "alrt": 1 | 4}  # low oxygen + low heart rate (+ any red)
 
-    with aioresponses() as mocked:
-        _register_cloud(mocked)
-        _register_ayla(mocked, vitals=vitals)
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+    _register_cloud(aioclient_mock)
+    _register_ayla(aioclient_mock, vitals=vitals)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
 
     assert hass.states.get("binary_sensor.owlet_smart_sock_3_low_oxygen_alarm").state == "on"
     assert hass.states.get("binary_sensor.owlet_smart_sock_3_low_heart_rate_alarm").state == "on"
@@ -297,17 +289,16 @@ async def test_red_alarms_are_decoded(hass: HomeAssistant):
     assert hass.states.get("binary_sensor.owlet_smart_sock_3_sensor_disconnected_alarm").state == "off"
 
 
-async def test_setup_survives_ayla_outage(hass: HomeAssistant):
+async def test_setup_survives_ayla_outage(hass: HomeAssistant, aioclient_mock):
     entry = _make_entry()
     entry.add_to_hass(hass)
 
-    with aioresponses() as mocked:
-        _register_cloud(mocked)
-        mocked.get(MINI_URL, status=500, payload={"error": "boom"}, repeat=True)
-        mocked.post(TOKEN_SIGN_IN_URL, status=500, payload={"error": "boom"}, repeat=True)
+    _register_cloud(aioclient_mock)
+    aioclient_mock.get(MINI_URL, status=500, json={"error": "boom"})
+    aioclient_mock.post(TOKEN_SIGN_IN_URL, status=500, json={"error": "boom"})
 
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
 
     assert entry.state is config_entries.ConfigEntryState.LOADED
     state = hass.states.get("sensor.owlet_emma_total_sleep")
@@ -317,44 +308,42 @@ async def test_setup_survives_ayla_outage(hass: HomeAssistant):
     assert hass.states.get("sensor.owlet_smart_sock_3_oxygen_saturation") is None
 
 
-async def test_entry_without_ayla_creates_only_cloud_entities(hass: HomeAssistant):
+async def test_entry_without_ayla_creates_only_cloud_entities(hass: HomeAssistant, aioclient_mock):
     entry = _make_entry(data={CONF_ENABLE_AYLA: False})
     entry.add_to_hass(hass)
 
-    with aioresponses() as mocked:
-        _register_cloud(mocked)
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+    _register_cloud(aioclient_mock)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
 
     assert entry.state is config_entries.ConfigEntryState.LOADED
     assert hass.states.get("sensor.owlet_emma_total_sleep").state == "612"
     assert hass.states.get("sensor.owlet_smart_sock_3_oxygen_saturation") is None
 
 
-async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant):
+async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aioclient_mock):
     entry = _make_entry()
     entry.add_to_hass(hass)
 
-    with aioresponses() as mocked:
-        _register_cloud(mocked)
-        _register_ayla(mocked)
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-        assert hass.states.get("sensor.owlet_smart_sock_3_oxygen_saturation") is not None
+    _register_cloud(aioclient_mock)
+    _register_ayla(aioclient_mock)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.owlet_smart_sock_3_oxygen_saturation") is not None
 
-        result = await hass.config_entries.options.async_init(entry.entry_id)
-        assert result["type"] is FlowResultType.FORM
-        assert result["step_id"] == "init"
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
 
-        result = await hass.config_entries.options.async_configure(
-            result["flow_id"],
-            user_input={
-                CONF_ENABLE_AYLA: False,
-                CONF_LIVE_INTERVAL: 45,
-                CONF_CLOUD_INTERVAL: 600,
-            },
-        )
-        await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_ENABLE_AYLA: False,
+            CONF_LIVE_INTERVAL: 45,
+            CONF_CLOUD_INTERVAL: 600,
+        },
+    )
+    await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options == {
@@ -370,28 +359,27 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant):
     assert hass.states.get("sensor.owlet_emma_total_sleep").state == "612"
 
 
-async def test_reauth_flow_updates_password(hass: HomeAssistant):
+async def test_reauth_flow_updates_password(hass: HomeAssistant, aioclient_mock):
     entry = _make_entry(data={"password": "old-password"})
     entry.add_to_hass(hass)
 
-    with aioresponses() as mocked:
-        _register_cloud(mocked)
-        _register_ayla(mocked)
+    _register_cloud(aioclient_mock)
+    _register_ayla(aioclient_mock)
 
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={
-                "source": config_entries.SOURCE_REAUTH,
-                "entry_id": entry.entry_id,
-            },
-        )
-        assert result["type"] is FlowResultType.FORM
-        assert result["step_id"] == "reauth_confirm"
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={
+            "source": config_entries.SOURCE_REAUTH,
+            "entry_id": entry.entry_id,
+        },
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
 
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], user_input={"password": "new-password"}
-        )
-        await hass.async_block_till_done()
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={"password": "new-password"}
+    )
+    await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
@@ -399,35 +387,33 @@ async def test_reauth_flow_updates_password(hass: HomeAssistant):
     assert entry.state is config_entries.ConfigEntryState.LOADED
 
 
-async def test_setup_raises_reauth_on_bad_password(hass: HomeAssistant):
+async def test_setup_raises_reauth_on_bad_password(hass: HomeAssistant, aioclient_mock):
     entry = _make_entry(data={"password": "wrong-password"})
     entry.add_to_hass(hass)
 
-    with aioresponses() as mocked:
-        mocked.post(
-            IDENTITY_RE,
-            status=400,
-            payload={"error": {"message": "INVALID_LOGIN_CREDENTIALS"}},
-        )
-        assert not await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+    aioclient_mock.post(
+        IDENTITY_RE,
+        status=400,
+        json={"error": {"message": "INVALID_LOGIN_CREDENTIALS"}},
+    )
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
 
     # HA starts a reauth flow when the entry fails with ConfigEntryAuthFailed.
     flows = hass.config_entries.flow.async_progress()
     assert any(flow["context"]["source"] == config_entries.SOURCE_REAUTH for flow in flows)
 
 
-async def test_diagnostics_redacts_secrets(hass: HomeAssistant):
+async def test_diagnostics_redacts_secrets(hass: HomeAssistant, aioclient_mock):
     entry = _make_entry()
     entry.add_to_hass(hass)
 
-    with aioresponses() as mocked:
-        _register_cloud(mocked)
-        _register_ayla(mocked)
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+    _register_cloud(aioclient_mock)
+    _register_ayla(aioclient_mock)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
 
-        diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
 
     assert diagnostics["entry"]["data"]["password"] == "**REDACTED**"
     assert diagnostics["entry"]["data"]["email"] == "**REDACTED**"

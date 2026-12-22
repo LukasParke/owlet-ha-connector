@@ -38,6 +38,9 @@ All devices hang off the `Owlet account` hub device.
 
 ## Installation
 
+Requires Home Assistant 2025.1 or newer (tested against 2025.1.4 and
+2026.10.4).
+
 ### HACS (custom repository)
 
 1. In HACS, open the three-dot menu → **Custom repositories**.
@@ -292,11 +295,14 @@ each sock's device info and live metrics.
 
 ## Development & tests
 
+Requires Python 3.14+ (Home Assistant 2026.x); the integration itself supports
+Home Assistant 2025.1 and newer.
+
 ```bash
-python -m venv .venv
+python3.14 -m venv .venv
 . .venv/bin/activate
-pip install -r requirements-dev.txt        # Home Assistant 2025.1 test stack
-pytest                                      # 43 tests
+pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
+pytest                                 # 43 tests
 ```
 
 Layout:
@@ -319,13 +325,21 @@ tests/               pytest suite (extract, api, ayla, HA integration, CLI)
 
 Test notes:
 
-* `pytest-homeassistant-custom-component==0.13.205` pins the Home Assistant
-  2025.1 test stack; `aioresponses` intercepts HTTP so no network is used.
-* `pycares` is pinned to `4.5.0`: newer releases start a background shutdown
-  thread that the plugin's lingering-thread check rejects on HA 2025.1.
+* `requirements-dev.txt` pins `pytest-homeassistant-custom-component==0.13.375`
+  which brings `homeassistant==2026.10.4`, `pytest` and `pytest-asyncio`.
+* HTTP is mocked with Home Assistant's own `aioclient_mock` fixture
+  (`pytest_homeassistant_custom_component.test_util.aiohttp`), so no network
+  access and no extra mocking library are needed. The same suite also passes
+  on the older Home Assistant 2025.1.4 / Python 3.12 test stack.
+* `habluetooth` is pinned to `7.1.2` (the version Home Assistant 2026.10.4
+  expects) because the test plugin's fixtures patch
+  `habluetooth.util.recover_adapter`, which newer `habluetooth` releases
+  removed.
 * Entity ids in the tests (`sensor.owlet_emma_total_sleep`,
   `sensor.owlet_smart_sock_3_oxygen_saturation`, …) come from the device names
   in `tests/conftest.py`; adjust them if you rename the sample data.
+* CI (`.github/workflows/tests.yml`) runs the suite on Python 3.14 on every
+  push and pull request.
 
 ---
 
