@@ -133,7 +133,7 @@ GET https://accounts{env}.owletdata.com/v2/accounts/{uid}/devices
 GET https://accounts{env}.owletdata.com/v2/accounts/{uid}/profiles/{pid}/insights
       ?timeZone=<HA time zone>
       &morningReportStartDate=<today-7d>&morningReportEndDate=<today>
-      &temperatureUnit=F|C
+      &temperatureUnit=FAHRENHEIT|CELSIUS
       &healthSummary=true&morningReports=true&cameraSummary=true
       &morningReportDates=true&sleepSummary=true&cryReports=true
 GET https://accounts{env}.owletdata.com/v1/accounts/{uid}/profiles/{pid}/sleep-sessions
@@ -156,9 +156,27 @@ detected from the account's services (`serviceType: SERVICE_TYPE_CAMERA`,
 `deviceType: DEVICE_TYPE_CAMERA` / `DEVICE_TYPE_CAMERA2` / `DEVICE_TYPE_CAMERA3`)
 or from a `cameraSummary` / `cryReport` in `insights`.
 
-The per-profile clips call is retried once against the account-wide
-`/clips` endpoint if it fails, and the account list is filtered to the
-profile. Clips are returned newest-last after sorting by `startTime`.
+> **Important:** `temperatureUnit` must be the enum name `FAHRENHEIT` or
+> `CELSIUS` (that is what the Dream app sends). Sending `F` / `C` makes the
+> insights endpoint reject the request, which leaves every cloud sensor
+> `unknown` (fixed in v0.3.1). `morningReportDates` is sent as `false`, like
+> the app.
+
+Clips are fetched in this order, matching the app's behaviour:
+
+1. Per-profile clips for the last 7 days (`startDate=today-6d`,
+   `endDate=today+1d`, `timeZone=...`), exactly like the app's clip history
+   view (`date` .. `date+1d`).
+2. If that fails or returns nothing: the account-wide `GET /v2/accounts/{uid}/clips`
+   list (the call the Dream app makes for its clips tab), filtered to the
+   profile.
+3. If still nothing: single-day per-profile queries for today first, then each
+   of the previous 6 days (only if today has clips). Some accounts reject
+   multi-day ranges.
+
+Clips are deduplicated and sorted by `startTime` (newest last). The source
+used (`profile`, `account`, `daily`, `empty`) is recorded in diagnostics and
+in the camera's `clips_status` attribute when no clip is available.
 
 ### 3. Ayla live telemetry (per sock)
 
@@ -301,7 +319,8 @@ stream camera:
 * State attributes: `clip_count`, `clip_start`, `clip_end`, `clip_event`,
   `clip_name`, `clip_stream`, `clip_expires`, and `clips` (metadata of the 10
   most recent clips, newest first: `start`, `end`, `event`, `name`, `stream`,
-  `expires`).
+  `expires`). When there are no clips, `clips_status` shows what each clip
+  endpoint returned (e.g. `clips_profile: "ok (0 clip(s))"` or an HTTP error).
 * The entity is unavailable for profiles without a camera and has no stream
   while there are no clips yet or clips are disabled in the options.
 
@@ -394,7 +413,12 @@ decoder; the integration adds no extra Python requirements.
 * **Environment sensors need `cameraSummary`.** They only appear when the
   profile's `insights` response contains a `cameraSummary` block (i.e. an
   Owlet camera is linked to that child profile). If room temperature/humidity/
-  noise stay missing, download diagnostics and check the profile's `groups`.
+  noise stay missing, download diagnostics and check the profile's `groups`:
+  `debug.insights` shows whether the insights request succeeded (`ok` /
+  `ok_reduced` / an HTTP error) and `raw_insights` is the exact payload Owlet
+  returned. Starting with v0.3.1 the request sends the `temperatureUnit` enum
+  names the app uses (`FAHRENHEIT` / `CELSIUS`); older 0.3.0 builds sent
+  `F` / `C`, which the API rejects.
 * **Body position** is decoded from the app's enum order; the raw numeric
   state is exposed and the label is an attribute. Sleep state codes (`0/1/8/15`)
   follow the Owlet sleep graph states.
@@ -443,10 +467,25 @@ if a metric becomes `None`, compare the raw dump with the key names in
 ## Diagnostics
 
 **Settings → Devices & services → Owlet Connect → ⋮ → Download diagnostics**
-returns a JSON document with the redacted entry data/options, each profile's
-group list, flattened metrics, `has_camera` flag, clip count and latest clip,
-the service list, whether the AWS client is enabled, and (if Ayla is enabled)
-each sock's device info and live metrics.
+returns a JSON document with the redacted entry data/options, the resolved
+account id, each profile's group list, flattened metrics, `has_camera` flag,
+clip count, `clips_source` and latest clip, the service list, whether the AWS
+client is enabled, and (if Ayla is enabled) each sock's device info and live
+metrics. For troubleshooting it also includes:
+
+* `cloud.debug` — errors/keys of the account, profiles, services and devices
+  requests.
+* per-profile `debug` — outcome of the insights request(s) (`insights: "ok"` or
+  `"ok_reduced"`, `insights_first_error`, `insights_keys`), sleep window /
+  sessions errors, and every clip endpoint attempt (`clips_profile`,
+  `clips_account`, `clips_today`, `clips_day_…`, `clips_source`,
+  `clips_raw_count`).
+* per-profile `raw_insights` and `raw_clips` — the raw API payloads (child
+  names and camera data included; review before sharing publicly).
+
+If room-environment or clip sensors are missing/unknown, these fields show
+whether the API returned `cameraSummary` in `insights`, whether clips exist,
+and which HTTP error each endpoint produced.
 
 ---
 
@@ -459,7 +498,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 81 tests
+pytest                                 # 87 tests
 ```
 
 Layout:

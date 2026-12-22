@@ -120,6 +120,15 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
             }
             for item in reversed(profile.clips[-10:])
         ]
+        if not profile.clips:
+            # Surface why there is nothing to play (endpoint errors/status).
+            clip_status = {
+                key: value
+                for key, value in profile.debug.items()
+                if key.startswith("clips")
+            }
+            if clip_status:
+                attrs["clips_status"] = clip_status
         return {key: value for key, value in attrs.items() if value is not None}
 
     async def stream_source(self) -> str | None:

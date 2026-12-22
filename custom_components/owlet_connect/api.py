@@ -129,6 +129,17 @@ def _error_message(payload: Any, raw: str) -> str:
     return _short(raw)
 
 
+def _temperature_unit_param(value: str) -> str:
+    """Map a temperature unit to the enum name the Owlet apps send.
+
+    The Dream app serialises its temperature-unit enum (CELSIUS / FAHRENHEIT)
+    into the ``temperatureUnit`` query parameter; sending ``C`` / ``F`` is
+    rejected by the insights endpoint.
+    """
+    text = str(value or "").strip().upper()
+    return "CELSIUS" if text.startswith("C") else "FAHRENHEIT"
+
+
 def _as_list(payload: Any, key: str) -> list[Any]:
     if isinstance(payload, list):
         return payload
@@ -385,11 +396,11 @@ class OwletApiClient:
         params: dict[str, Any] = {
             "timeZone": time_zone,
             "morningReportEndDate": end_date.isoformat(),
-            "temperatureUnit": temperature_unit,
+            "temperatureUnit": _temperature_unit_param(temperature_unit),
             "healthSummary": "true",
             "morningReports": "true",
             "cameraSummary": "true",
-            "morningReportDates": "true",
+            "morningReportDates": "false",
         }
         if include_extras:
             if start_date is not None:

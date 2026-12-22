@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from homeassistant import config_entries
 from homeassistant.components.camera import CameraEntityFeature
-from homeassistant.const import CONF_PASSWORD
+from homeassistant.const import CONF_PASSWORD, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.owlet_connect.const import (
@@ -474,9 +475,18 @@ async def test_diagnostics_redacts_secrets(hass: HomeAssistant, aioclient_mock):
     assert diagnostics["entry"]["data"]["password"] == "**REDACTED**"
     assert diagnostics["entry"]["data"]["email"] == "**REDACTED**"
     assert diagnostics["entry"]["data"]["region"] == "prod"
-    assert diagnostics["cloud"]["profiles"][0]["id"] == "profile-1"
-    assert diagnostics["cloud"]["profiles"][0]["metrics"]["total_sleep_minutes"] == 612
-    assert diagnostics["cloud"]["profiles"][0]["metrics"]["env_temperature_avg"] == 71.0
+    assert diagnostics["cloud"]["account_id"] == "uid-123456"
+    cloud_profile = diagnostics["cloud"]["profiles"][0]
+    assert cloud_profile["id"] == "profile-1"
+    assert cloud_profile["metrics"]["total_sleep_minutes"] == 612
+    assert cloud_profile["metrics"]["env_temperature_avg"] == 71.0
+    assert cloud_profile["debug"]["insights"] == "ok"
+    assert cloud_profile["debug"]["insights_keys"][:1] == ["cameraSummary"]
+    assert cloud_profile["debug"]["clips_profile"] == "ok (2 clip(s))"
+    assert cloud_profile["clips_source"] == "profile"
+    assert cloud_profile["raw_insights"]["cameraSummary"]["temperatureUnit"] == "F"
+    assert len(cloud_profile["raw_clips"]) == 2
+    assert diagnostics["aws"]["enabled"] is True
     ayla_entry = diagnostics["ayla"][0]
     assert ayla_entry["dsn"] == "A1B2C3D4"
     assert ayla_entry["vitals"]["ox"] == 98
@@ -981,3 +991,186 @@ async def test_reconfigure_flow_rejects_bad_password(
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_auth"}
+
+
+# ---------------------------------------------------------------------------
+# v0.3.1: insights parameter fix + clip fallbacks + diagnostics detail
+# ---------------------------------------------------------------------------
+_DEFAULT = object()
+
+
+def _register_cloud_manual(
+    aioclient_mock, *, insights=_DEFAULT, clips=_DEFAULT
+):
+    """Register cloud mocks individually so tests can override endpoints.
+
+    Pass ``insights=None`` / ``clips=None`` to leave that endpoint unregistered
+    (for tests that register their own mock or side effect for it).
+    """
+    aioclient_mock.post(IDENTITY_RE, json=FIREBASE_SIGNIN)
+    aioclient_mock.get(ACCOUNT_URL, json=ACCOUNT)
+    aioclient_mock.get(PROFILES_URL, json={"profiles": PROFILES})
+    aioclient_mock.get(SERVICES_URL, json={"services": SERVICES})
+    aioclient_mock.get(DEVICES_URL, json={"devices": DEVICES})
+    if insights is _DEFAULT:
+        aioclient_mock.get(INSIGHTS_RE, json=INSIGHTS)
+    elif insights is not None:
+        aioclient_mock.get(INSIGHTS_RE, json=insights)
+    aioclient_mock.get(SLEEP_WINDOW_URL, json=SLEEP_WINDOW)
+    aioclient_mock.get(SLEEP_SESSIONS_RE, json=SLEEP_SESSIONS)
+    if clips is _DEFAULT:
+        aioclient_mock.get(CLIPS_RE, json={"clips": CLIPS})
+    elif clips is not None:
+        aioclient_mock.get(CLIPS_RE, json={"clips": clips})
+
+
+async def test_insights_sends_enum_temperature_unit_and_retries_reduced(
+    hass: HomeAssistant, aioclient_mock
+):
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    _register_cloud_manual(aioclient_mock, insights=None, clips=CLIPS)
+    aioclient_mock.get(
+        INSIGHTS_RE,
+        side_effect=sequence({"status": 400, "json": {"message": "Bad Request"}}, {"json": INSIGHTS}),
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # The reduced request succeeded and all groups (incl. camera/cry) exist.
+    state = hass.states.get("sensor.owlet_emma_room_temperature")
+    assert state is not None
+    assert state.state != "unknown"
+    assert hass.states.get("sensor.owlet_emma_total_sleep").state == "612"
+
+    insights_calls = [
+        call for call in aioclient_mock.mock_calls if call[1].path.endswith("/insights")
+    ]
+    assert len(insights_calls) == 2
+    first_query = dict(insights_calls[0][1].query)
+    second_query = dict(insights_calls[1][1].query)
+    # The API expects the enum name (CELSIUS / FAHRENHEIT), never C / F.
+    expected_unit = (
+        "CELSIUS"
+        if hass.config.units.temperature_unit == UnitOfTemperature.CELSIUS
+        else "FAHRENHEIT"
+    )
+    assert first_query["temperatureUnit"] == expected_unit
+    assert first_query["morningReportDates"] == "false"
+    assert first_query["sleepSummary"] == "true"
+    assert first_query["cryReports"] == "true"
+    assert "morningReportStartDate" in first_query
+    assert second_query["temperatureUnit"] == expected_unit
+    assert second_query["morningReportDates"] == "false"
+    assert "sleepSummary" not in second_query
+    assert "cryReports" not in second_query
+    assert "morningReportStartDate" not in second_query
+
+    profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
+    assert profile.debug["insights"] == "ok_reduced"
+    assert "400" in profile.debug["insights_first_error"]
+    assert "reduced_error" not in profile.debug
+    assert "cameraSummary" in profile.debug["insights_keys"]
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    diag_profile = diagnostics["cloud"]["profiles"][0]
+    assert diag_profile["raw_insights"]["cameraSummary"]["environmentInsight"] == "Comfy room"
+    assert diag_profile["debug"]["insights"] == "ok_reduced"
+
+
+async def test_clips_fall_back_to_account_when_profile_list_is_empty(
+    hass: HomeAssistant, aioclient_mock
+):
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+
+    other_profile_clip = {
+        **CLIPS[0],
+        "name": "accounts/acct-key-1/profiles/other/clips/clip-x",
+        "profile": "accounts/acct-key-1/profiles/other",
+    }
+    _register_cloud_manual(aioclient_mock, clips=[])
+    aioclient_mock.get(
+        ACCOUNT_CLIPS_URL, json={"clips": [*CLIPS, other_profile_clip]}
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
+    assert len(profile.clips) == 2
+    assert profile.debug["clips_profile"] == "ok (0 clip(s))"
+    assert profile.debug["clips_account"] == "ok (3 total, 2 for profile)"
+    assert profile.debug["clips_source"] == "account"
+    assert profile.raw["clips_source"] == "account"
+    assert entry.runtime_data.cloud.data.profile_data["profile-1"].metrics["clip_count"] == 2
+
+    state = hass.states.get("camera.owlet_emma_camera")
+    assert state is not None
+    assert state.attributes["clip_count"] == 2
+    assert state.attributes["clip_event"] == "crying"
+    assert "clips_status" not in state.attributes
+
+
+async def test_clips_fall_back_to_single_day_queries(
+    hass: HomeAssistant, aioclient_mock
+):
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    today = dt_util.now().date()
+    time_zone = hass.config.time_zone
+
+    # Today's single-day query works (registered first: first match wins),
+    # while the 7-day range / account list / other days fail.
+    aioclient_mock.get(
+        f"{PROD}/v2/accounts/uid-123456/profiles/profile-1/clips",
+        params={
+            "startDate": today.isoformat(),
+            "endDate": (today + timedelta(days=1)).isoformat(),
+            "timeZone": time_zone,
+        },
+        json={"clips": CLIPS},
+    )
+    aioclient_mock.get(CLIPS_RE, status=400, json={"message": "range too large"})
+    _register_cloud_manual(aioclient_mock, clips=None)
+    aioclient_mock.get(
+        ACCOUNT_CLIPS_URL, status=500, json={"message": "server error"}
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
+    assert len(profile.clips) == 2
+    assert profile.debug["clips_profile"].startswith("error HTTP 400")
+    assert profile.debug["clips_account"].startswith("error HTTP 500")
+    assert profile.debug["clips_today"] == "ok (2 clip(s))"
+    assert profile.debug["clips_source"] == "daily"
+    assert profile.metrics["clip_count"] == 2
+    assert profile.metrics["latest_clip_event"] == "crying"
+    # The remaining days were probed too (single-day requests) and failed
+    # with 400; they are recorded in the debug info.
+    assert any(key.startswith("clips_day_") for key in profile.debug)
+
+
+async def test_camera_exposes_clip_status_when_no_clips(
+    hass: HomeAssistant, aioclient_mock
+):
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    _register_cloud_manual(aioclient_mock, clips=[])
+    aioclient_mock.get(ACCOUNT_CLIPS_URL, json={"clips": []})
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get("camera.owlet_emma_camera")
+    assert state is not None
+    assert state.attributes["clip_count"] == 0
+    assert state.attributes["clips"] == []
+    assert state.attributes["clips_status"]["clips_profile"] == "ok (0 clip(s))"
+    assert state.attributes["clips_status"]["clips_account"] == "ok (0 total, 0 for profile)"
+    assert state.attributes["clips_status"]["clips_today"] == "ok (0 clip(s))"
+    # Clip sensors still exist (clips group is present) but are unknown.
+    assert hass.states.get("sensor.owlet_emma_latest_camera_clip").state == "unknown"

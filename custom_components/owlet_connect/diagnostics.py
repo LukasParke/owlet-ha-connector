@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.redact import async_redact_data
 
-from .const import CONF_ENABLE_AYLA, CONF_REGION
+from .const import CONF_ENABLE_AYLA, CONF_ENABLE_CLIPS, CONF_REGION
 from .coordinator import OwletRuntimeData
 
 TO_REDACT = {
@@ -52,11 +52,24 @@ async def async_get_config_entry_diagnostics(
     runtime: OwletRuntimeData = entry.runtime_data
     cloud_data = runtime.cloud.data
 
-    cloud_diag: dict[str, Any] = {"account": None, "profiles": [], "services": []}
+    cloud_diag: dict[str, Any] = {
+        "account": None,
+        "account_id": None,
+        "debug": None,
+        "profiles": [],
+        "services": [],
+    }
     if cloud_data is not None:
         cloud_diag["account"] = {
             "has_account_id": bool(cloud_data.account.get("id") or cloud_data.account.get("accountId")),
+            "name": cloud_data.account.get("name"),
+            "keys": sorted(str(key) for key in cloud_data.account),
         }
+        try:
+            cloud_diag["account_id"] = runtime.client.uid
+        except Exception:  # noqa: BLE001 - diagnostics must never fail
+            cloud_diag["account_id"] = None
+        cloud_diag["debug"] = _jsonable(cloud_data.debug)
         for profile_id, profile in cloud_data.profile_data.items():
             latest = profile.latest_clip
             cloud_diag["profiles"].append(
@@ -67,6 +80,7 @@ async def async_get_config_entry_diagnostics(
                     "groups": sorted(profile.groups),
                     "has_camera": profile.has_camera,
                     "clip_count": len(profile.clips),
+                    "clips_source": profile.raw.get("clips_source"),
                     "latest_clip": _jsonable(
                         {
                             "stream": latest.stream,
@@ -78,7 +92,10 @@ async def async_get_config_entry_diagnostics(
                     )
                     if latest is not None
                     else None,
+                    "debug": _jsonable(profile.debug),
                     "metrics": _jsonable(profile.metrics),
+                    "raw_insights": _jsonable(profile.raw.get("insights")),
+                    "raw_clips": _jsonable(profile.raw.get("clips")),
                 }
             )
         cloud_diag["services"] = [
@@ -113,6 +130,7 @@ async def async_get_config_entry_diagnostics(
                     "password": entry.data.get("password"),
                     "region": entry.data.get(CONF_REGION),
                     "enable_ayla": entry.data.get(CONF_ENABLE_AYLA),
+                    "enable_clips": entry.data.get(CONF_ENABLE_CLIPS),
                 },
                 TO_REDACT,
             ),

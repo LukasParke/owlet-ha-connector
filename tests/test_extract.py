@@ -186,6 +186,20 @@ def test_extract_cloud_profile_partial_payload():
     assert metrics["env_noise_avg"] is None
 
 
+def test_extract_cloud_profile_temperature_unit_variants():
+    for unit in ("C", "CELSIUS"):
+        insights = {
+            "cameraSummary": {
+                "temperatureUnit": unit,
+                "roomTemperatureInsights": {"weeklyAvg": 21.5},
+            }
+        }
+        metrics, groups = extract_cloud_profile(insights)
+        assert groups == {"sleep", "health", "camera"}
+        assert metrics["env_temperature_unit"] == unit
+        assert metrics["env_temperature_avg"] == 21.5
+
+
 def test_extract_cloud_profile_environment_detail():
     metrics, _groups = extract_cloud_profile(INSIGHTS)
 

@@ -265,16 +265,38 @@ async def test_insights_query_params(aioclient_mock, api_session):
     assert query["timeZone"] == ["America/New_York"]
     assert query["morningReportStartDate"] == ["2026-12-15"]
     assert query["morningReportEndDate"] == ["2026-12-22"]
-    assert query["temperatureUnit"] == ["C"]
+    # The Owlet apps send the enum name (CELSIUS / FAHRENHEIT), not C / F.
+    assert query["temperatureUnit"] == ["CELSIUS"]
     for flag in (
         "healthSummary",
         "morningReports",
         "cameraSummary",
-        "morningReportDates",
         "sleepSummary",
         "cryReports",
     ):
         assert query[flag] == ["true"]
+    assert query["morningReportDates"] == ["false"]
+
+
+async def test_insights_reduced_params_and_fahrenheit(aioclient_mock, api_session):
+    client = await _signed_in_client(aioclient_mock, api_session)
+    aioclient_mock.get(INSIGHTS_RE, json=INSIGHTS)
+
+    await client.async_get_insights(
+        "profile-1",
+        time_zone="America/Chicago",
+        end_date=date(2026, 12, 22),
+        temperature_unit="F",
+        include_extras=False,
+    )
+    [call] = _calls(aioclient_mock, "GET")
+    query = parse_qs(urlsplit(call[1]).query)
+    assert query["temperatureUnit"] == ["FAHRENHEIT"]
+    assert query["morningReportEndDate"] == ["2026-12-22"]
+    assert query["morningReportDates"] == ["false"]
+    assert "morningReportStartDate" not in query
+    assert "sleepSummary" not in query
+    assert "cryReports" not in query
 
 
 async def test_sleep_window_and_sessions_optional_endpoints(aioclient_mock, api_session):

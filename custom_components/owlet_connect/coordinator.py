@@ -86,6 +86,7 @@ class ProfileCloud:
     raw: dict[str, Any] = field(default_factory=dict)
     clips: list[ClipInfo] = field(default_factory=list)
     has_camera: bool = False
+    debug: dict[str, Any] = field(default_factory=dict)
 
     @property
     def latest_clip(self) -> ClipInfo | None:
@@ -101,6 +102,7 @@ class OwletCloudData:
     services: list[dict[str, Any]]
     devices: list[dict[str, Any]]
     profile_data: dict[str, ProfileCloud]
+    debug: dict[str, Any] = field(default_factory=dict)
 
     def profile_name(self, profile_id: str) -> str:
         profile = self.profile_data.get(profile_id)
@@ -226,35 +228,107 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         return (_resource_id(value, "profiles") or value) == profile_id
 
     async def _async_fetch_clips(
-        self, profile_id: str, *, time_zone: str, today: Any
-    ) -> list[ClipInfo] | None:
-        """Fetch the recent clip list for a profile (None when it failed)."""
-        start = today - timedelta(days=CLIP_LOOKBACK_DAYS - 1)
-        end = today + timedelta(days=1)
-        try:
-            raw = await self.client.async_get_clips(
-                profile_id,
-                time_zone=time_zone,
-                start_date=start,
-                end_date=end,
-            )
-        except OwletAuthError:
-            raise
-        except OwletApiError as err:
-            _LOGGER.debug(
-                "Could not fetch clips for profile %s (%s); trying the account clip list",
-                profile_id,
-                err,
-            )
+        self,
+        profile_id: str,
+        *,
+        time_zone: str,
+        today: Any,
+        debug: dict[str, Any],
+    ) -> tuple[list[ClipInfo], list[dict[str, Any]], str] | None:
+        """Fetch recent clips for a profile, with fallbacks.
+
+        Returns ``(clips, raw_clips, source)`` or ``None`` when every endpoint
+        failed. Tries the profile list first (7-day window), then the
+        account-wide list (what the Dream app uses), and finally single-day
+        profile queries like the app's day-by-day history view.
+        """
+        collected: list[dict[str, Any]] = []
+        sources: list[str] = []
+        any_ok = False
+
+        async def _fetch(start_date: Any, end_date: Any, label: str) -> list[dict[str, Any]] | None:
+            nonlocal any_ok
             try:
-                raw = await self.client.async_get_account_clips()
+                items = await self.client.async_get_clips(
+                    profile_id,
+                    time_zone=time_zone,
+                    start_date=start_date,
+                    end_date=end_date,
+                )
             except OwletAuthError:
                 raise
-            except OwletApiError as err2:
-                _LOGGER.warning("Could not fetch Owlet clips: %s", err2)
+            except OwletApiError as err:
+                debug[label] = f"error {err}"
                 return None
-            raw = [clip for clip in raw if self._clip_matches_profile(clip, profile_id)]
-        return parse_clips(raw)
+            any_ok = True
+            debug[label] = f"ok ({len(items)} clip(s))"
+            return items
+
+        start = today - timedelta(days=CLIP_LOOKBACK_DAYS - 1)
+        raw = await _fetch(start, today + timedelta(days=1), "clips_profile")
+        if raw:
+            collected.extend(raw)
+            sources.append("profile")
+
+        # The profile list failed or was empty: try the account-wide list.
+        if not collected:
+            try:
+                account_raw = await self.client.async_get_account_clips()
+            except OwletAuthError:
+                raise
+            except OwletApiError as err:
+                debug["clips_account"] = f"error {err}"
+            else:
+                any_ok = True
+                filtered = [
+                    clip for clip in account_raw if self._clip_matches_profile(clip, profile_id)
+                ]
+                debug["clips_account"] = (
+                    f"ok ({len(account_raw)} total, {len(filtered)} for profile)"
+                )
+                if filtered:
+                    collected.extend(filtered)
+                    sources.append("account")
+
+        # Still nothing: some accounts reject multi-day ranges, so query day
+        # by day starting with today, exactly like the app's clip history.
+        if not collected:
+            today_items = await _fetch(
+                today, today + timedelta(days=1), "clips_today"
+            )
+            if today_items:
+                collected.extend(today_items)
+                sources.append("daily")
+                for offset in range(1, CLIP_LOOKBACK_DAYS):
+                    day = today - timedelta(days=offset)
+                    items = await _fetch(
+                        day, day + timedelta(days=1), f"clips_day_{day.isoformat()}"
+                    )
+                    if items:
+                        collected.extend(items)
+
+        if not any_ok:
+            return None
+
+        deduped: list[dict[str, Any]] = []
+        seen: set[tuple[Any, Any, Any, Any]] = set()
+        for clip in collected:
+            if not isinstance(clip, dict):
+                continue
+            key = (
+                clip.get("name"),
+                clip.get("kinesisVideoStream"),
+                clip.get("startTime"),
+                clip.get("endTime"),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(clip)
+        source = "+".join(sources) if sources else "empty"
+        debug["clips_source"] = source
+        debug["clips_raw_count"] = len(deduped)
+        return parse_clips(deduped), deduped, source
 
     async def _async_fetch_insights(
         self,
@@ -263,16 +337,22 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         time_zone: str,
         temperature_unit: str,
         today: Any,
+        debug: dict[str, Any],
     ) -> dict[str, Any] | None:
         try:
-            return await self.client.async_get_insights(
+            result = await self.client.async_get_insights(
                 profile_id,
                 time_zone=time_zone,
                 start_date=today - timedelta(days=7),
                 end_date=today,
                 temperature_unit=temperature_unit,
             )
+            debug["insights"] = "ok"
+            return result
+        except OwletAuthError:
+            raise
         except OwletApiError as err:
+            debug["insights_first_error"] = str(err)
             if err.status != 400:
                 raise
             # Some accounts reject the extended parameter set (morning report
@@ -283,13 +363,21 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 profile_id,
                 err,
             )
-            return await self.client.async_get_insights(
-                profile_id,
-                time_zone=time_zone,
-                end_date=today,
-                temperature_unit=temperature_unit,
-                include_extras=False,
-            )
+            try:
+                result = await self.client.async_get_insights(
+                    profile_id,
+                    time_zone=time_zone,
+                    end_date=today,
+                    temperature_unit=temperature_unit,
+                    include_extras=False,
+                )
+            except OwletAuthError:
+                raise
+            except OwletApiError as err2:
+                debug["insights_reduced_error"] = str(err2)
+                raise
+            debug["insights"] = "ok_reduced"
+            return result
 
     async def _async_load_profile(
         self,
@@ -308,6 +396,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         previous = self.data.profile_data.get(profile_id) if self.data else None
         previous_raw = previous.raw if previous else {}
         camera_info = cameras.get(profile_id)
+        debug: dict[str, Any] = {}
 
         insights: Any = None
         window: Any = None
@@ -319,17 +408,26 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 time_zone=time_zone,
                 temperature_unit=temperature_unit,
                 today=today,
+                debug=debug,
             )
+        except OwletAuthError:
+            raise
         except OwletApiError as err:
             _LOGGER.warning(
                 "Could not fetch insights for profile %s: %s", profile_id, err
             )
+            debug["insights_error"] = str(err)
             insights = previous_raw.get("insights")
+        if isinstance(insights, dict):
+            debug["insights_keys"] = sorted(str(key) for key in insights)
 
         try:
             window = await self.client.async_get_sleep_window(profile_id)
+        except OwletAuthError:
+            raise
         except OwletApiError as err:
             _LOGGER.debug("Could not fetch sleep window for %s: %s", profile_id, err)
+            debug["sleep_window_error"] = str(err)
             window = previous_raw.get("sleep_window")
 
         try:
@@ -339,22 +437,32 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 start_date=today - timedelta(days=2),
                 end_date=today,
             )
+        except OwletAuthError:
+            raise
         except OwletApiError as err:
             _LOGGER.debug("Could not fetch sleep sessions for %s: %s", profile_id, err)
+            debug["sleep_sessions_error"] = str(err)
             sessions = previous_raw.get("sleep_sessions")
 
         metrics, groups = extract_cloud_profile(insights, window, sessions)
         has_camera = (
             camera_info is not None or "camera" in groups or "cry" in groups
         )
+        debug["has_camera"] = has_camera
 
         clips: list[ClipInfo] | None = None
+        clip_raw: list[dict[str, Any]] = []
+        clip_source: str | None = None
         if self.clips_enabled and has_camera:
-            clips = await self._async_fetch_clips(
-                profile_id, time_zone=time_zone, today=today
+            result = await self._async_fetch_clips(
+                profile_id, time_zone=time_zone, today=today, debug=debug
             )
-            if clips is None and previous is not None:
+            if result is not None:
+                clips, clip_raw, clip_source = result
+            elif previous is not None:
                 clips = previous.clips
+                clip_raw = previous.raw.get("clips") or []
+                clip_source = previous.raw.get("clips_source")
         if clips is not None:
             groups.add("clips")
             metrics.update(extract_clip_metrics(clips))
@@ -374,9 +482,12 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 "insights": insights,
                 "sleep_window": window,
                 "sleep_sessions": sessions,
+                "clips": clip_raw,
+                "clips_source": clip_source,
             },
             clips=clips or [],
             has_camera=has_camera,
+            debug=debug,
         )
 
     async def _async_update_data(self) -> OwletCloudData:
@@ -391,6 +502,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         previous_services = self.data.services if self.data else []
         previous_devices = self.data.devices if self.data else []
         previous_profiles = self.data.profiles if self.data else []
+        cloud_debug: dict[str, Any] = {}
 
         try:
             account = await self.client.async_get_account()
@@ -400,7 +512,9 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             # The account record is informational only; the account id is the
             # Firebase UID, so carry on without it.
             _LOGGER.warning("Could not fetch the Owlet account record: %s", err)
+            cloud_debug["account_error"] = str(err)
             account = self.data.account if self.data else {}
+        cloud_debug["account_keys"] = sorted(str(key) for key in account)
 
         try:
             profiles = await self.client.async_get_profiles()
@@ -412,6 +526,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 err,
                 len(previous_profiles),
             )
+            cloud_debug["profiles_error"] = str(err)
             profiles = previous_profiles
 
         try:
@@ -420,6 +535,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             raise ConfigEntryAuthFailed(str(err)) from err
         except OwletApiError as err:
             _LOGGER.warning("Could not fetch Owlet services: %s", err)
+            cloud_debug["services_error"] = str(err)
             services = previous_services
 
         try:
@@ -428,6 +544,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             raise ConfigEntryAuthFailed(str(err)) from err
         except OwletApiError as err:
             _LOGGER.warning("Could not fetch Owlet devices: %s", err)
+            cloud_debug["devices_error"] = str(err)
             devices = previous_devices
 
         cameras = _camera_services_by_profile(services)
@@ -458,6 +575,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             services=services,
             devices=devices,
             profile_data=profile_data,
+            debug=cloud_debug,
         )
 
 
