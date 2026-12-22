@@ -185,12 +185,48 @@ async def _async_run(args: argparse.Namespace) -> int:
                 sessions = None
 
             metrics, groups = extract.extract_cloud_profile(insights, window, sessions)
+
+            clips_raw: Any = None
+            clips: list[Any] = []
+            if not getattr(args, "no_clips", False):
+                try:
+                    clips_raw = await client.async_get_clips(
+                        profile_id,
+                        time_zone=timezone_name,
+                        start_date=today - timedelta(days=const.CLIP_LOOKBACK_DAYS - 1),
+                        end_date=today + timedelta(days=1),
+                    )
+                except api.OwletApiError as err:
+                    print(
+                        f"warning: clips for {profile_id}: {err}; trying the account clip list",
+                        file=sys.stderr,
+                    )
+                    try:
+                        account_clips = await client.async_get_account_clips()
+                        clips_raw = [
+                            clip
+                            for clip in account_clips
+                            if not isinstance(clip.get("profile"), str)
+                            or not clip.get("profile")
+                            or (extract.resource_id(clip.get("profile"), "profiles") or clip.get("profile"))
+                            == profile_id
+                        ]
+                    except api.OwletApiError as err2:
+                        print(f"warning: clips for {profile_id}: {err2}", file=sys.stderr)
+                        clips_raw = None
+                if clips_raw is not None:
+                    clips = extract.parse_clips(clips_raw)
+                    groups.add("clips")
+                    metrics.update(extract.extract_clip_metrics(clips))
+                    raw["clips"] = clips_raw
+
             profile_name = extract.profile_name(profile)
             summary["profiles"][profile_id] = {
                 "name": profile_name,
                 "profileType": profile.get("profileType"),
                 "groups": sorted(groups),
                 "metrics": metrics,
+                "clip_count": len(clips),
             }
             raw["insights"] = insights
             raw["sleep_window"] = window
@@ -199,6 +235,12 @@ async def _async_run(args: argparse.Namespace) -> int:
 
             if not args.json:
                 print(f"\nProfile: {profile_name} ({profile_id}) type={profile.get('profileType')}")
+                if clips:
+                    latest = clips[-1]
+                    print(
+                        f"  latest clip: {latest.start.isoformat()} "
+                        f"({latest.event_label or 'unknown event'}) stream={latest.stream}"
+                    )
                 if metrics:
                     for key in sorted(metrics):
                         print(f"  {key}: {metrics[key]}")
@@ -279,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Owlet region (default: prod)",
     )
     parser.add_argument("--no-ayla", action="store_true", help="Skip Ayla live sock telemetry")
+    parser.add_argument("--no-clips", action="store_true", help="Skip the recorded camera clips list / Kinesis references")
     parser.add_argument("--timezone", help="IANA timezone to send to the API (default: local TZ)")
     parser.add_argument("--temperature-unit", default="F", choices=["F", "C", "f", "c"])
     parser.add_argument("--dump", help="Write raw API payloads to this JSON file")

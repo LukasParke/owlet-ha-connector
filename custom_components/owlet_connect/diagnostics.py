@@ -58,12 +58,26 @@ async def async_get_config_entry_diagnostics(
             "has_account_id": bool(cloud_data.account.get("id") or cloud_data.account.get("accountId")),
         }
         for profile_id, profile in cloud_data.profile_data.items():
+            latest = profile.latest_clip
             cloud_diag["profiles"].append(
                 {
                     "id": profile_id,
                     "name": profile.name,
                     "profile_type": profile.profile_type,
                     "groups": sorted(profile.groups),
+                    "has_camera": profile.has_camera,
+                    "clip_count": len(profile.clips),
+                    "latest_clip": _jsonable(
+                        {
+                            "stream": latest.stream,
+                            "start": latest.start,
+                            "end": latest.end,
+                            "event": latest.event_label,
+                            "name": latest.name,
+                        }
+                    )
+                    if latest is not None
+                    else None,
                     "metrics": _jsonable(profile.metrics),
                 }
             )
@@ -106,4 +120,7 @@ async def async_get_config_entry_diagnostics(
         },
         "cloud": cloud_diag,
         "ayla": ayla_diag,
+        "aws": {
+            "enabled": runtime.aws is not None,
+        },
     }

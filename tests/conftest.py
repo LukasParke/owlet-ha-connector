@@ -55,12 +55,70 @@ PROFILES = [
 
 SERVICES = [
     {
-        "serviceType": "SOCK",
+        "serviceType": "SERVICE_TYPE_SOCK",
         "device": {"dsn": "A1B2C3D4", "firmwareVersion": "2.1.0", "deviceType": "DreamSock"},
         "displayName": "Emma's Sock",
         "name": "accounts/acct-key-1/services/service-1",
         "profiles": ["accounts/acct-key-1/profiles/profile-1"],
-    }
+    },
+    {
+        "serviceType": "SERVICE_TYPE_CAMERA",
+        "device": {
+            "dsn": "OC0982091907118",
+            "firmwareVersion": "4.2.40",
+            "deviceType": "DEVICE_TYPE_CAMERA",
+        },
+        "displayName": "Baby Surveillance",
+        "name": "accounts/acct-key-1/services/service-camera-1",
+        "profiles": ["accounts/acct-key-1/profiles/profile-1"],
+    },
+]
+
+# GET v2/accounts/{uid}/profiles/{pid}/clips response (timestamps use the
+# "+0000" offset format the Owlet apps parse with SimpleDateFormat).
+CLIPS = [
+    {
+        "name": "accounts/acct-key-1/profiles/profile-1/clips/clip-1",
+        "profile": "accounts/acct-key-1/profiles/profile-1",
+        "service": "accounts/acct-key-1/services/service-camera-1",
+        "kinesisVideoStream": "emma-camera-stream-1",
+        "startTime": "2026-12-22T09:50:00+0000",
+        "endTime": "2026-12-22T09:50:30+0000",
+        "expireTime": "2027-01-20T09:50:30+0000",
+        "isPremium": False,
+        "event": {
+            "name": "accounts/acct-key-1/profiles/profile-1/events/event-1",
+            "profile": "accounts/acct-key-1/profiles/profile-1",
+            "service": "accounts/acct-key-1/services/service-camera-1",
+            "deviceType": "DEVICE_TYPE_CAMERA",
+            "serviceType": "SERVICE_TYPE_CAMERA",
+            "profileType": "PROFILE_TYPE_CHILD",
+            "eventType": "EVENT_TYPE_SERVICE_CAMERA_MOTION",
+            "startTime": "2026-12-22T09:50:00+0000",
+            "createTime": "2026-12-22T09:50:05+0000",
+        },
+    },
+    {
+        "name": "accounts/acct-key-1/profiles/profile-1/clips/clip-2",
+        "profile": "accounts/acct-key-1/profiles/profile-1",
+        "service": "accounts/acct-key-1/services/service-camera-1",
+        "kinesisVideoStream": "emma-camera-stream-2",
+        "startTime": "2026-12-22T10:00:00+0000",
+        "endTime": "2026-12-22T10:00:30+0000",
+        "expireTime": "2027-01-20T10:00:30+0000",
+        "isPremium": True,
+        "event": {
+            "name": "accounts/acct-key-1/profiles/profile-1/events/event-2",
+            "profile": "accounts/acct-key-1/profiles/profile-1",
+            "service": "accounts/acct-key-1/services/service-camera-1",
+            "deviceType": "DEVICE_TYPE_CAMERA",
+            "serviceType": "SERVICE_TYPE_CAMERA",
+            "profileType": "PROFILE_TYPE_CHILD",
+            "eventType": "EVENT_TYPE_SERVICE_CAMERA_CRYING",
+            "startTime": "2026-12-22T10:00:00+0000",
+            "createTime": "2026-12-22T10:00:05+0000",
+        },
+    },
 ]
 
 DEVICES = [{"dsn": "A1B2C3D4", "firmwareVersion": "2.1.0"}]
@@ -139,7 +197,10 @@ INSIGHTS = {
         "temperatureUnit": "F",
         "roomTemperatureInsights": {
             "historyInsight": "Stable",
-            "hourlyHistory": [],
+            "hourlyHistory": [
+                {"dateTime": "2026-12-22T08:00:00Z", "value": 70.0},
+                {"dateTime": "2026-12-22T09:00:00Z", "value": 71.0},
+            ],
             "trendInsight": "AVERAGE",
             "weeklyMin": 66.0,
             "weeklyMinCondition": "COOL",
@@ -152,7 +213,10 @@ INSIGHTS = {
         },
         "roomHumidityInsights": {
             "historyInsight": "Dry",
-            "hourlyHistory": [],
+            "hourlyHistory": [
+                {"dateTime": "2026-12-22T08:00:00Z", "value": 42.0},
+                {"dateTime": "2026-12-22T09:00:00Z", "value": 43.0},
+            ],
             "trendInsight": "LOW",
             "weeklyMin": 30.0,
             "weeklyMinCondition": "DRY",
@@ -165,7 +229,10 @@ INSIGHTS = {
         },
         "roomNoiseInsights": {
             "historyInsight": "Quiet",
-            "hourlyHistory": [],
+            "hourlyHistory": [
+                {"dateTime": "2026-12-22T08:00:00Z", "value": 37.0},
+                {"dateTime": "2026-12-22T09:00:00Z", "value": 38.0},
+            ],
             "trendInsight": "LOW",
             "weeklyMin": 28.0,
             "weeklyMinCondition": "WHISPER",
@@ -206,7 +273,22 @@ INSIGHTS = {
         "quietTime": 420,
         "roomTemperature": {"min": 66.0, "avg": 70.5, "max": 74.0},
         "roomHumidity": {"min": 30.0, "avg": 42.0, "max": 55.0},
-        "cryEvents": [],
+        "cryEvents": [
+            {
+                "startTime": "2026-12-21T22:00:00-05:00",
+                "endTime": "2026-12-21T22:02:00-05:00",
+                "duration": 120,
+                "roomTemp": 70.0,
+                "kinesisVideoStream": "emma-camera-stream-1",
+            },
+            {
+                "startTime": "2026-12-22T03:00:00-05:00",
+                "endTime": "2026-12-22T03:01:00-05:00",
+                "duration": 60,
+                "roomTemp": 71.0,
+                "thumbnail": "ignored-thumbnail-data",
+            },
+        ],
     },
 }
 

@@ -41,7 +41,11 @@ def profile_device_info(runtime: OwletRuntimeData, profile_id: str) -> DeviceInf
     cloud = runtime.cloud.data
     name = cloud.profile_name(profile_id) if cloud else "profile"
     profile_type = cloud.profile_type(profile_id) if cloud else "CHILD"
-    model = "Pregnancy profile" if profile_type.upper() == "PREGNANCY" else "Child profile"
+    model = (
+        "Pregnancy profile"
+        if "PREGNANCY" in profile_type.upper()
+        else "Child profile"
+    )
     return DeviceInfo(
         identifiers={profile_device_id(runtime, profile_id)},
         name=f"Owlet {name}",

@@ -24,10 +24,12 @@ from .ayla import OwletAylaClient
 from .const import (
     CONF_CLOUD_INTERVAL,
     CONF_ENABLE_AYLA,
+    CONF_ENABLE_CLIPS,
     CONF_LIVE_INTERVAL,
     CONF_REGION,
     DEFAULT_CLOUD_INTERVAL,
     DEFAULT_ENABLE_AYLA,
+    DEFAULT_ENABLE_CLIPS,
     DEFAULT_LIVE_INTERVAL,
     DOMAIN,
     ENVIRONMENTS,
@@ -203,6 +205,46 @@ class OwletConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders={"email": entry.data.get(CONF_EMAIL, "")},
         )
 
+    # ------------------------------------------------------------------
+    # Reconfigure (change region or re-enter the password)
+    # ------------------------------------------------------------------
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            region = user_input[CONF_REGION]
+            password = str(user_input[CONF_PASSWORD])
+            error = await self._async_validate(
+                region=region,
+                email=entry.data[CONF_EMAIL],
+                password=password,
+                check_ayla=False,
+            )
+            if error is None:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={CONF_REGION: region, CONF_PASSWORD: password},
+                )
+            errors["base"] = error
+
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_REGION, default=entry.data.get(CONF_REGION, REGION_PROD)
+                ): vol.In(REGION_LABELS),
+                vol.Required(CONF_PASSWORD): _password_selector(),
+            }
+        )
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"email": entry.data.get(CONF_EMAIL, "")},
+        )
+
 
 class OwletConnectOptionsFlow(OptionsFlow):
     """Options for Owlet Connect (polling intervals and live telemetry)."""
@@ -215,6 +257,7 @@ class OwletConnectOptionsFlow(OptionsFlow):
             return self.async_create_entry(
                 data={
                     CONF_ENABLE_AYLA: bool(user_input[CONF_ENABLE_AYLA]),
+                    CONF_ENABLE_CLIPS: bool(user_input[CONF_ENABLE_CLIPS]),
                     CONF_LIVE_INTERVAL: int(user_input[CONF_LIVE_INTERVAL]),
                     CONF_CLOUD_INTERVAL: int(user_input[CONF_CLOUD_INTERVAL]),
                 }
@@ -228,6 +271,13 @@ class OwletConnectOptionsFlow(OptionsFlow):
                     default=options.get(
                         CONF_ENABLE_AYLA,
                         entry.data.get(CONF_ENABLE_AYLA, DEFAULT_ENABLE_AYLA),
+                    ),
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_ENABLE_CLIPS,
+                    default=options.get(
+                        CONF_ENABLE_CLIPS,
+                        entry.data.get(CONF_ENABLE_CLIPS, DEFAULT_ENABLE_CLIPS),
                     ),
                 ): selector.BooleanSelector(),
                 vol.Required(

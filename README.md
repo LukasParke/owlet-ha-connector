@@ -1,24 +1,29 @@
 # Owlet Connect — Home Assistant connector
 
 An unofficial Home Assistant custom integration for **Owlet** baby-monitoring
-accounts (Owlet Dream Sock / SmartSock, plus the room-environment and cry
-summaries produced by an Owlet camera).
+accounts: Owlet Dream Sock / SmartSock live telemetry, the Owlet cloud sleep
+reports and insights, **room-environment data from an Owlet camera**, and the
+**recorded camera clips** (motion / sound / crying videos) streamed as a camera
+entity.
 
 It talks to the same cloud APIs as the Owlet Android apps, as recovered by
 static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reverse-engineering-report.md)):
 
 * **Firebase Authentication + Owlet REST API** — profiles, sleep insights,
   sleep sessions, predicted sleep window, room temperature / humidity / noise
-  summaries and cry report.
+  summaries, cry report, and the recorded camera clip list.
 * **Ayla Networks cloud** — the sock's live `REAL_TIME_VITALS` telemetry
   (oxygen saturation, heart rate, skin temperature, perfusion index, battery,
-  sleep state, body position, alarm flags).
+  sleep state, body position, alarm flags) and the base-station switch.
+* **AWS STS + Kinesis Video** — temporary credentials are obtained with the
+  user's Firebase ID token (`AssumeRoleWithWebIdentity`) and used to request
+  an HLS playback URL or MP4 download for each recorded camera clip.
 
 > **Disclaimer** — this is not affiliated with or endorsed by Owlet Baby Care.
 > Owlet's mobile API is private and undocumented; endpoints, payloads or
 > embedded application credentials can change at any time and break the
-> integration. Use at your own risk. It is **read-only**: it never sends
-> commands to a sock or changes anything on your account.
+> integration. Use at your own risk. The integration only sends the same
+> commands as the Owlet app (base-station on/off); everything else is read-only.
 
 ---
 
@@ -26,7 +31,8 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 
 | Source | Data |
 |---|---|
-| Owlet cloud (REST, default every 15 min) | Sleep grade, total sleep, night wakings, longest stretch, deep/light/awake durations, 7-night sleep averages, sock wearing score, pulse-rate & oxygen weekly averages, room temperature / humidity / noise (with conditions and weekly stats), cry events & cry report, predicted sleep window, last sleep session start/end/duration/type, "sleep in progress" |
+| Owlet cloud (REST, default every 15 min) | Sleep grade, total sleep, night wakings, longest stretch, deep/light/awake durations, 7-night sleep averages, sock wearing score, pulse-rate & oxygen weekly averages, **full room-environment data** (current, weekly min/max/average and history average for temperature, humidity and noise — each with its condition — plus the 7-day daily breakdown, trend, insight and 48-point hourly history), cry events list & cry report, predicted sleep window, last sleep session start/end/duration/type, "sleep in progress" |
+| Camera clips (Owlet clip list + AWS Kinesis Video, with the cloud poll) | Latest recorded clip per camera as a **camera entity** (HLS stream + still image decoded from the MP4), clip sensors (latest clip start/event, 7-day clip count), clip count/event/name/stream attributes, cry events with clip references |
 | Ayla cloud (live, default every 30 s) | Oxygen saturation, heart rate, 10-minute oxygen average, skin temperature (°C), perfusion index, sleep state (enum), body position, sock battery, battery time remaining, last reading time, base-station state, charging/connection status, Bluetooth RSSI, alarm thresholds/masks; binary sensors for connectivity, awake, base-station power and the sock's alarm bit field; a **Base station** on/off switch |
 
 Per-profile cloud entities are attached to a device for each child/pregnancy
@@ -72,22 +78,29 @@ The config flow asks for:
 | **Region** | `Production (US / default)` or `Europe` (plus internal `Staging` / `Development`). See [Regions](#regions). |
 | **Enable live Sock telemetry (Ayla)** | When on, the integration signs in to Ayla with a mini-token derived from your Firebase session and polls `REAL_TIME_VITALS`. Turn off for cloud-only sleep summaries. |
 
+To change the region or re-enter the password later, use the integration's
+three-dot menu → **Reconfigure** (an expired session also triggers a reauth
+prompt automatically).
+
 Options (configurable later from the integration's **Configure** button):
 
 | Option | Default | Meaning |
 |---|---|---|
 | Enable live Sock telemetry (Ayla) | on | Toggle the live sock coordinator. |
+| Enable camera clips (AWS Kinesis Video) | on | List recorded camera clips and expose the clip camera entity / sensors. Turn off to skip the clips API and AWS calls entirely. |
 | Live telemetry interval | `30` s | Poll interval for Ayla (`REAL_TIME_VITALS`). |
-| Cloud summary interval | `900` s | Poll interval for Owlet REST (insights, sleep window, sleep sessions). |
+| Cloud summary interval | `900` s | Poll interval for Owlet REST (insights, sleep window, sleep sessions, clips). |
 
 ### Regions
 
-| Region | REST host | Firebase project key | Ayla hosts | Ayla app identity |
-|---|---|---|---|---|
-| `prod` | `accounts.owletdata.com` | `AIzaSyDlfp3…Aws` (`owletcare-prod`) | `*-field-1a2039d9.aylanetworks.com` | `owlet-dream-app-Qg-id` |
-| `eu` | `accounts.eu.owletdata.com` | `AIzaSyDm6Eh…` (`owletcare-prod-eu`) | `*-field-eu-1a2039d9.aylanetworks.com` | `OwletCare-Android-EU-fw-id` |
-| `staging` | `accounts.staging.owletdata.com` | `AIzaSyBL5_z…` (`owletcare-staging`) | `*-dev-1a2039d9.aylanetworks.com` | `sso-staging-5A-id` |
-| `dev` | `accounts.dev.owletdata.com` | `AIzaSyAkicS…` (`owletcare-dev`) | `*-dev-1a2039d9.aylanetworks.com` | `owlet-dream-app-pg-id` |
+| Region | REST host | Firebase project key | Ayla hosts | Ayla app identity | Kinesis Video |
+|---|---|---|---|---|---|
+| `prod` | `accounts.owletdata.com` | `AIzaSyDlfp3…Aws` (`owletcare-prod`) | `*-field-1a2039d9.aylanetworks.com` | `owlet-dream-app-Qg-id` | `us-east-2`, account `750865101069` |
+| `eu` | `accounts.eu.owletdata.com` | `AIzaSyDm6Eh…` (`owletcare-prod-eu`) | `*-field-eu-1a2039d9.aylanetworks.com` | `OwletCare-Android-EU-fw-id` | `eu-west-1`, account `186247894726` |
+| `staging` | `accounts.staging.owletdata.com` | `AIzaSyBL5_z…` (`owletcare-staging`) | `*-dev-1a2039d9.aylanetworks.com` | `sso-staging-5A-id` | `us-east-2`, account `689691553171` |
+| `dev` | `accounts.dev.owletdata.com` | `AIzaSyAkicS…` (`owletcare-dev`) | `*-dev-1a2039d9.aylanetworks.com` | `owlet-dream-app-pg-id` | `us-east-2`, account `034210262611` |
+
+The Kinesis Video role in every region is `owlet-enduser-mobile-client`.
 
 All keys/identities are embedded in the Owlet Android apps (see `const.py`).
 
@@ -126,13 +139,26 @@ GET https://accounts{env}.owletdata.com/v2/accounts/{uid}/profiles/{pid}/insight
 GET https://accounts{env}.owletdata.com/v1/accounts/{uid}/profiles/{pid}/sleep-sessions
       ?timeZone=...&startDate=<today-2d>&endDate=<today>
 GET https://accounts{env}.owletdata.com/v2/accounts/{uid}/profiles/{pid}/sleep-window
+GET https://accounts{env}.owletdata.com/v2/accounts/{uid}/profiles/{pid}/clips
+      ?startDate=<today-6d>&endDate=<today+1d>&timeZone=...
+GET https://accounts{env}.owletdata.com/v2/accounts/{uid}/clips     (fallback)
 ```
 
 `insights` returns `healthSummary`, `morningReports` (latest night's sleep
 report), `sleepSummary` (7-night aggregates), `cameraSummary` (room
-temperature/humidity/noise) and `cryReport`. Optional endpoints tolerate `404`
-(e.g. no sleep-window prediction yet). The first 4 requests and one insight
-request per profile are made on every cloud refresh.
+temperature/humidity/noise: `sevenDay[]` daily min/max/avg/condition, per-metric
+`weeklyMin`/`weeklyMax`/`weeklyAvg`/`historyAvg` + conditions, `hourlyHistory[]`,
+`trendInsight`, `historyInsight`) and `cryReport` (cry stats, room
+temperature/humidity range and `cryEvents[]`). Optional endpoints tolerate
+`404` (e.g. no sleep-window prediction yet). The first 4 requests and one
+insight request per profile are made on every cloud refresh. A camera is
+detected from the account's services (`serviceType: SERVICE_TYPE_CAMERA`,
+`deviceType: DEVICE_TYPE_CAMERA` / `DEVICE_TYPE_CAMERA2` / `DEVICE_TYPE_CAMERA3`)
+or from a `cameraSummary` / `cryReport` in `insights`.
+
+The per-profile clips call is retried once against the account-wide
+`/clips` endpoint if it fails, and the account list is filtered to the
+profile. Clips are returned newest-last after sorting by `startTime`.
 
 ### 3. Ayla live telemetry (per sock)
 
@@ -166,6 +192,46 @@ The **Base station** switch posts
 (the same payload the Owlet app sends). If the primary Ayla app identity is
 rejected by `token_sign_in`, the Owlet Care app identity is tried as a
 fallback.
+
+### 4. Camera clips (AWS STS + Kinesis Video)
+
+Recorded camera clips are stored by Owlet in AWS Kinesis Video Streams. Each
+clip in the REST list carries `kinesisVideoStream`, `startTime`, `endTime`,
+`expireTime`, `name`, `isPremium` and an `event` (`eventType` is
+`EVENT_TYPE_SERVICE_CAMERA_MOTION`, `…_SOUND` or `…_CRYING`; timestamps look
+like `2026-12-22T10:00:00+0000`).
+
+```
+POST https://sts.{region}.amazonaws.com/
+       Action=AssumeRoleWithWebIdentity&Version=2011-06-15
+       &RoleArn=arn:aws:iam::{account}:role/owlet-enduser-mobile-client
+       &RoleSessionName=owlet-connect&WebIdentityToken=<Firebase ID token>
+       &DurationSeconds=3600
+  -> temporary AccessKeyId / SecretAccessKey / SessionToken
+
+POST https://kinesisvideo.{region}.amazonaws.com/getDataEndpoint
+       {"StreamName": "...", "APIName": "GET_HLS_STREAMING_SESSION_URL"}
+  -> {"DataEndpoint": "https://..."}
+
+POST {DataEndpoint}/getHLSStreamingSessionURL
+       {"StreamName": "...", "PlaybackMode": "ON_DEMAND", "Expires": 3600,
+        "HLSFragmentSelector": {"FragmentSelectorType": "PRODUCER_TIMESTAMP",
+          "TimestampRange": {"StartTimestamp": <epoch s>, "EndTimestamp": <epoch s>}}}
+  -> {"HLSStreamingSessionURL": "https://..."}
+
+POST {DataEndpoint}/getClip
+       {"StreamName": "...",
+        "ClipFragmentSelector": {"FragmentSelectorType": "PRODUCER_TIMESTAMP",
+          "TimestampRange": {"StartTimestamp": <epoch s>, "EndTimestamp": <epoch s>}}}
+  -> raw MP4 bytes
+```
+
+The three Kinesis Video calls are signed with **AWS Signature Version 4**
+(service `kinesisvideo`, header `x-amz-security-token` from STS). Temporary
+credentials are cached until shortly before expiry, data endpoints are cached
+per stream, and HLS session URLs are cached per clip for an hour. If Kinesis
+Video answers `401`/`403`, the client discards the cached credentials, assumes
+the role again and retries the request once.
 
 ---
 
@@ -221,6 +287,27 @@ Disabled-by-default entities are still created (under the device's
 |---|---|
 | Base station | Sends `BASE_STATION_ON_CMD` (JSON `{"ts": …, "val": "true"}` or `"false"`) through Ayla; state comes from the polled `bso` value (with a short optimistic override after sending) |
 
+### Camera (`camera.owlet_<name>_camera`)
+
+Created for every profile linked to an Owlet camera service. It plays the
+**latest recorded clip** (motion / sound / crying) as a standard Home Assistant
+stream camera:
+
+* `stream_source()` → Kinesis Video HLS URL (`GetHLSStreamingSessionURL`,
+  `ON_DEMAND`, clip start/end timestamps, cached for an hour).
+* `async_camera_image()` → a JPEG still decoded from the first video frame of
+  the clip (`GetClip` → PyAV → Pillow), cached per clip. If PyAV/Pillow are
+  unavailable the stream still works and snapshots return nothing.
+* State attributes: `clip_count`, `clip_start`, `clip_end`, `clip_event`,
+  `clip_name`, `clip_stream`, `clip_expires`, and `clips` (metadata of the 10
+  most recent clips, newest first: `start`, `end`, `event`, `name`, `stream`,
+  `expires`).
+* The entity is unavailable for profiles without a camera and has no stream
+  while there are no clips yet or clips are disabled in the options.
+
+The bundled `camera` / `stream` components of Home Assistant provide the
+decoder; the integration adds no extra Python requirements.
+
 ### Cloud sensors (per profile, `sensor.owlet_<name>_…`)
 
 * **Sleep (latest report)** — `Sleep grade`, `Total sleep`, `Night wakings`,
@@ -234,14 +321,28 @@ Disabled-by-default entities are still created (under the device's
 * **Health summary** — `Sock wearing score`, `Age in weeks`, `Pulse rate
   (7-night average)`, `Oxygen (7-night average)`; disabled: `Pulse rate
   trend`, `Oxygen trend`, `Today's health summary`.
-* **Room environment** (only if the account has a camera summary) — `Room
-  temperature` (native unit follows the API's `temperatureUnit`, HA converts
-  to your unit system; attributes `condition`, `weekly_min`, `weekly_max`,
-  `weekly_average`, `trend`, `insight`), `Room humidity` (%), `Room noise`
-  (dB); disabled: `Room environment insight`.
-* **Cry report** (only if present) — `Cry events`, `Cry night quality grade`;
-  disabled: `Cry night quality`, `Cry quiet time`, `Cry insight title`,
-  `Cry insight`.
+* **Room environment** (only if the account has a camera summary) —
+  * `Room temperature` (native unit follows the API's `temperatureUnit`, HA
+    converts to your unit system), `Room humidity` (%), `Room noise` (dB).
+    Attributes of each primary sensor: `condition`, `weekly_min`, `weekly_max`,
+    `weekly_average`, `weekly_average_condition`, `history_average`, `trend`,
+    `insight`, `daily` (list of the 7 days with `date`, `label`, `min`, `max`,
+    `avg`, `condition`) and `hourly` (up to 48 `{dateTime, value}` points from
+    `hourlyHistory`).
+  * `Room temperature / humidity / noise weekly minimum`,
+    `… weekly maximum`, `… history average` — all values from the camera's
+    environment insights, each with a `condition` attribute.
+  * Disabled: `Room environment insight`.
+* **Cry report** (only if present) — `Cry events` (attributes: `events` list
+  with `start`, `end`, `duration`, `room_temp`, `has_clip`; `clip_count`;
+  `report_date`, `night_window_start`, `night_window_end`;
+  `room_temperature_min/avg/max`; `room_humidity_min/avg/max`), `Cry night
+  quality grade`; disabled: `Cry night quality`, `Cry quiet time`,
+  `Cry insight title`, `Cry insight`.
+* **Camera clips** (only if clips are enabled and the profile has a camera) —
+  `Latest camera clip` (timestamp of the newest clip; attributes `end`,
+  `event`, `name`, `stream`), `Latest camera clip event` (`motion`, `sound`,
+  `crying`); disabled: `Camera clips (last 7 days)`.
 * **Predicted sleep window** (only if present) — `Predicted sleep window
   start`, `Predicted sleep window end` (text, e.g. `19:45:00`).
 * **Sleep sessions** (only if present) — `Last sleep start` (timestamp),
@@ -251,9 +352,9 @@ Disabled-by-default entities are still created (under the device's
 * **Binary sensor** — `Sleep in progress` (device class `running`).
 
 > Cloud entities are created on demand: when a new profile or a new data group
-> (camera environment, cry report, sleep window, sleep sessions) first appears
-> in a poll, the corresponding entities are added automatically without a
-> reload. Socks discovered by Ayla are added the same way.
+> (camera environment, cry report, camera clips, sleep window, sleep sessions)
+> first appears in a poll, the corresponding entities are added automatically
+> without a reload. Socks discovered by Ayla are added the same way.
 
 ---
 
@@ -266,11 +367,29 @@ Disabled-by-default entities are still created (under the device's
 * **Only one control: the base station switch.** No alert pause, threshold or
   other settings writes are exposed (the Ayla client has an
   `async_write_property` helper if you want to build more).
-* **No camera / video entity.** Live TUTK P2P video and AWS Kinesis Video
-  clips are not implemented. The cloud `cameraSummary` / `cryReport` summaries
-  (room temperature, humidity, noise, cry events) are included when the
-  account has a camera assigned to the profile. For an actual camera entity
-  see the community project [`ohlsont/ha-owlet-cam`](https://github.com/ohlsont/ha-owlet-cam).
+* **Camera = recorded clips, not live TUTK video.** Live video from the Owlet
+  camera uses ThroughTek (TUTK) P2P with proprietary libraries; that is not
+  implemented here. Instead the camera entity plays the **latest recorded clip**
+  (event clips Owlet stores in Kinesis Video Streams and lists via the clips
+  API). Clip availability and retention are controlled by Owlet (and by the
+  camera's subscription state). For live TUTK video see the community project
+  [`ohlsont/ha-owlet-cam`](https://github.com/ohlsont/ha-owlet-cam). Live
+  camera-only telemetry carried over the TUTK connection (brightness, Wi-Fi
+  RSSI, live decibel/light readings) is therefore not available; all room
+  temperature / humidity / noise data that Owlet stores in the cloud
+  (`cameraSummary` and `cryReport`) is exposed.
+* **AWS access is reconstructed from the apps.** The STS role, Kinesis Video
+  endpoints and request bodies come from the decompiled Owlet Dream app and
+  are covered by mocked tests (SigV4 is verified against AWS's test vector and
+  botocore). They could not be validated against a live camera/account here;
+  if clip playback fails, the CLI and the Home Assistant log show whether STS,
+  `GetDataEndpoint`, `GetHLSStreamingSessionURL` or `GetClip` failed.
+* **Clip snapshots need PyAV + Pillow** (bundled with Home Assistant's
+  `stream`/`camera` components). Without them the camera streams fine but
+  still images are empty.
+* **One camera entity per profile.** If several cameras are linked to one
+  child profile (not typical), the first camera service is used for
+  detection while clips are still fetched per profile.
 * **Thermometer BLE sync** is not implemented.
 * **Environment sensors need `cameraSummary`.** They only appear when the
   profile's `insights` response contains a `cameraSummary` block (i.e. an
@@ -282,8 +401,10 @@ Disabled-by-default entities are still created (under the device's
 * **Profile ids** come from the resource-style `name` field of the v2 profile
   payload (`accounts/{accountKey}/profiles/{profileId}`), as the app does.
 * **Rate limits.** The defaults (30 s live, 15 min cloud) are conservative.
-  Two API calls per sock every 30 s plus about 5–8 calls per profile every
-  15 min. Increase the intervals in the options if you hit throttling.
+  Two API calls per sock every 30 s plus about 6–9 calls per profile every
+  15 min (including the clips list); streaming a clip in the frontend adds
+  short-lived STS / Kinesis Video calls. Increase the intervals in the options
+  if you hit throttling.
 * **Credentials** are stored in the Home Assistant config entry (as with other
   cloud integrations) and exchanged for short-lived Firebase/Ayla tokens.
   Diagnostics redact email, password and tokens; the raw CLI dump does not.
@@ -301,12 +422,17 @@ Assistant (only `aiohttp`):
 python scripts/owlet_cli.py --email me@example.com --password '…' --region prod
 python scripts/owlet_cli.py --email me@example.com --password '…' --no-ayla --json
 OWLET_EMAIL=… OWLET_PASSWORD=… python scripts/owlet_cli.py --dump owlet_dump.json
+python scripts/owlet_cli.py --email me@example.com --password '…' --no-ayla --no-clips
 ```
 
-It prints the account id, every profile's flattened cloud metrics, the
-services list and (unless `--no-ayla`) the Ayla devices with their live
-vitals. `--dump` writes the raw JSON payloads (contains personal data — treat
-it like a password).
+It prints the account id, every profile's flattened cloud metrics (including
+the latest clip and all environment fields), the services list and (unless
+`--no-ayla`) the Ayla devices with their live vitals. `--no-clips` skips the
+clip list call. `--dump` writes the raw JSON payloads — including the raw
+`clips` list — to a file (contains personal data — treat it like a password).
+
+> The CLI does not download clip media or call AWS; use the integration's
+> camera entity for playback/snapshots.
 
 You can also use it to verify the endpoint shapes after an Owlet app update:
 if a metric becomes `None`, compare the raw dump with the key names in
@@ -318,7 +444,8 @@ if a metric becomes `None`, compare the raw dump with the key names in
 
 **Settings → Devices & services → Owlet Connect → ⋮ → Download diagnostics**
 returns a JSON document with the redacted entry data/options, each profile's
-group list and flattened metrics, the service list, and (if Ayla is enabled)
+group list, flattened metrics, `has_camera` flag, clip count and latest clip,
+the service list, whether the AWS client is enabled, and (if Ayla is enabled)
 each sock's device info and live metrics.
 
 ---
@@ -332,7 +459,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 52 tests
+pytest                                 # 81 tests
 ```
 
 Layout:
@@ -342,22 +469,30 @@ custom_components/owlet_connect/
   __init__.py        entry setup/unload, hub device, platforms
   api.py             Firebase Identity Toolkit + Owlet REST client (aiohttp only)
   ayla.py            Ayla mini-token exchange + devices/properties client
-  extract.py         pure-python payload → metric extraction
+  aws.py             AWS SigV4 + STS AssumeRoleWithWebIdentity + Kinesis Video client
+  extract.py         pure-python payload → metric extraction (vitals, insights, clips)
   coordinator.py     OwletCloudCoordinator / OwletAylaCoordinator
-  config_flow.py     user / reauth / options flows
+  config_flow.py     user / reauth / reconfigure / options flows
   sensor.py          live + cloud sensors (spec tables at the top)
   binary_sensor.py   connectivity, awake, base-station and alarm-mask binary sensors
   switch.py          base station on/off switch
+  camera.py          clip camera entity (HLS stream + MP4 still frame)
   entity.py          device registry info
   diagnostics.py     redacted diagnostics
 scripts/owlet_cli.py standalone probe
-tests/               pytest suite (extract, api, ayla, HA integration, CLI)
+tests/               pytest suite (extract, api, aws, ayla, HA integration, CLI)
 ```
 
 Test notes:
 
 * `requirements-dev.txt` pins `pytest-homeassistant-custom-component==0.13.375`
-  which brings `homeassistant==2026.10.4`, `pytest` and `pytest-asyncio`.
+  which brings `homeassistant==2026.10.4`, `pytest` and `pytest-asyncio`, plus
+  the camera platform's dependencies (`PyTurboJPEG`, `av`, `numpy`, `pillow`)
+  that Home Assistant's `camera` / `stream` components import.
+* `tests/test_aws.py` checks the SigV4 signer against the official AWS
+  `get-vanilla` test-suite vector, and exercises STS / Kinesis Video against
+  `aioclient_mock`. The camera test decodes a real tiny MP4 generated with
+  PyAV into a JPEG snapshot.
 * HTTP is mocked with Home Assistant's own `aioclient_mock` fixture
   (`pytest_homeassistant_custom_component.test_util.aiohttp`), so no network
   access and no extra mocking library are needed. The same suite also passes
@@ -386,8 +521,10 @@ Test notes:
   sessions, room environment and cry summaries) and broader live diagnostics.
   Both can run side by side (different domains), though each polls Ayla.
 * [`ohlsont/ha-owlet-cam`](https://github.com/ohlsont/ha-owlet-cam) — HACS
-  integration exposing Owlet cameras as native camera entities (pre-release;
-  embedded TUTK mode or an external bridge).
+  integration exposing Owlet cameras as native camera entities for **live**
+  video (pre-release; embedded TUTK mode or an external bridge). `owlet_connect`
+  complements it with recorded event clips (Kinesis Video), camera environment
+  telemetry and cry events.
 
 ---
 

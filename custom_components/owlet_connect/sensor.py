@@ -11,6 +11,7 @@ Two families of sensors are exposed:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -78,30 +79,25 @@ _MEAS = SensorStateClass.MEASUREMENT
 _DURATION = SensorDeviceClass.DURATION
 _TIMESTAMP = SensorDeviceClass.TIMESTAMP
 
-_TEMP_ATTRS: tuple[tuple[str, str], ...] = (
-    ("env_temperature_condition", "condition"),
-    ("env_temperature_min", "weekly_min"),
-    ("env_temperature_max", "weekly_max"),
-    ("env_temperature_weekly_avg", "weekly_average"),
-    ("env_temperature_trend", "trend"),
-    ("env_temperature_insight", "insight"),
-)
-_HUMIDITY_ATTRS: tuple[tuple[str, str], ...] = (
-    ("env_humidity_condition", "condition"),
-    ("env_humidity_min", "weekly_min"),
-    ("env_humidity_max", "weekly_max"),
-    ("env_humidity_weekly_avg", "weekly_average"),
-    ("env_humidity_trend", "trend"),
-    ("env_humidity_insight", "insight"),
-)
-_NOISE_ATTRS: tuple[tuple[str, str], ...] = (
-    ("env_noise_condition", "condition"),
-    ("env_noise_min", "weekly_min"),
-    ("env_noise_max", "weekly_max"),
-    ("env_noise_weekly_avg", "weekly_average"),
-    ("env_noise_trend", "trend"),
-    ("env_noise_insight", "insight"),
-)
+def _env_attrs(prefix: str) -> tuple[tuple[str, str], ...]:
+    """Attribute mapping of a primary room-environment sensor."""
+    return (
+        (f"{prefix}_condition", "condition"),
+        (f"{prefix}_min", "weekly_min"),
+        (f"{prefix}_max", "weekly_max"),
+        (f"{prefix}_weekly_avg", "weekly_average"),
+        (f"{prefix}_weekly_avg_condition", "weekly_average_condition"),
+        (f"{prefix}_history_avg", "history_average"),
+        (f"{prefix}_trend", "trend"),
+        (f"{prefix}_insight", "insight"),
+        (f"{prefix}_daily", "daily"),
+        (f"{prefix}_hourly", "hourly"),
+    )
+
+
+_TEMP_ATTRS = _env_attrs("env_temperature")
+_HUMIDITY_ATTRS = _env_attrs("env_humidity")
+_NOISE_ATTRS = _env_attrs("env_noise")
 
 CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     # ----- Sleep (latest morning report) -----
@@ -234,10 +230,78 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
         "environment_insight", "Room environment insight", "camera",
         icon="mdi:lightbulb-on-outline", enabled_default=False,
     ),
+    # Weekly / history statistics of each room-environment measurement.
+    CloudSensorSpec(
+        "env_temperature_weekly_min", "Room temperature weekly minimum", "camera",
+        device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
+        dynamic_unit="temperature", icon="mdi:thermometer-low",
+        attributes=(("env_temperature_weekly_min_condition", "condition"),),
+    ),
+    CloudSensorSpec(
+        "env_temperature_weekly_max", "Room temperature weekly maximum", "camera",
+        device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
+        dynamic_unit="temperature", icon="mdi:thermometer-high",
+        attributes=(("env_temperature_weekly_max_condition", "condition"),),
+    ),
+    CloudSensorSpec(
+        "env_temperature_history_avg", "Room temperature history average", "camera",
+        device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
+        dynamic_unit="temperature", icon="mdi:thermometer",
+        attributes=(("env_temperature_history_avg_condition", "condition"),),
+    ),
+    CloudSensorSpec(
+        "env_humidity_weekly_min", "Room humidity weekly minimum", "camera",
+        unit="%", device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
+        icon="mdi:water-percent",
+        attributes=(("env_humidity_weekly_min_condition", "condition"),),
+    ),
+    CloudSensorSpec(
+        "env_humidity_weekly_max", "Room humidity weekly maximum", "camera",
+        unit="%", device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
+        icon="mdi:water-percent",
+        attributes=(("env_humidity_weekly_max_condition", "condition"),),
+    ),
+    CloudSensorSpec(
+        "env_humidity_history_avg", "Room humidity history average", "camera",
+        unit="%", device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
+        icon="mdi:water-percent",
+        attributes=(("env_humidity_history_avg_condition", "condition"),),
+    ),
+    CloudSensorSpec(
+        "env_noise_weekly_min", "Room noise weekly minimum", "camera",
+        unit="dB", device_class=SensorDeviceClass.SOUND_PRESSURE,
+        state_class=_MEAS, icon="mdi:volume-low",
+        attributes=(("env_noise_weekly_min_condition", "condition"),),
+    ),
+    CloudSensorSpec(
+        "env_noise_weekly_max", "Room noise weekly maximum", "camera",
+        unit="dB", device_class=SensorDeviceClass.SOUND_PRESSURE,
+        state_class=_MEAS, icon="mdi:volume-high",
+        attributes=(("env_noise_weekly_max_condition", "condition"),),
+    ),
+    CloudSensorSpec(
+        "env_noise_history_avg", "Room noise history average", "camera",
+        unit="dB", device_class=SensorDeviceClass.SOUND_PRESSURE,
+        state_class=_MEAS, icon="mdi:volume-medium",
+        attributes=(("env_noise_history_avg_condition", "condition"),),
+    ),
     # ----- Cry report -----
     CloudSensorSpec(
         "cry_total_events", "Cry events", "cry",
         state_class=_MEAS, icon="mdi:account-voice",
+        attributes=(
+            ("cry_clip_count", "clip_count"),
+            ("cry_events", "events"),
+            ("cry_report_date", "report_date"),
+            ("cry_night_window_start", "night_window_start"),
+            ("cry_night_window_end", "night_window_end"),
+            ("cry_room_temperature_min", "room_temperature_min"),
+            ("cry_room_temperature_avg", "room_temperature_avg"),
+            ("cry_room_temperature_max", "room_temperature_max"),
+            ("cry_room_humidity_min", "room_humidity_min"),
+            ("cry_room_humidity_avg", "room_humidity_avg"),
+            ("cry_room_humidity_max", "room_humidity_max"),
+        ),
     ),
     CloudSensorSpec(
         "cry_night_quality_grade", "Cry night quality grade", "cry",
@@ -258,6 +322,25 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     CloudSensorSpec(
         "cry_insight", "Cry insight", "cry",
         icon="mdi:lightbulb-on-outline", enabled_default=False,
+    ),
+    # ----- Recorded camera clips (AWS Kinesis Video) -----
+    CloudSensorSpec(
+        "latest_clip_start", "Latest camera clip", "clips",
+        device_class=_TIMESTAMP, icon="mdi:movie-open-outline",
+        attributes=(
+            ("latest_clip_end", "end"),
+            ("latest_clip_event", "event"),
+            ("latest_clip_name", "name"),
+            ("latest_clip_stream", "stream"),
+        ),
+    ),
+    CloudSensorSpec(
+        "latest_clip_event", "Latest camera clip event", "clips",
+        icon="mdi:motion-sensor",
+    ),
+    CloudSensorSpec(
+        "clip_count", "Camera clips (last 7 days)", "clips",
+        state_class=_MEAS, icon="mdi:filmstrip", enabled_default=False,
     ),
     # ----- Predicted sleep window -----
     CloudSensorSpec(
@@ -516,6 +599,8 @@ class OwletCloudSensor(_OwletSensorBase, CoordinatorEntity[OwletCloudCoordinator
         attrs: dict[str, Any] = {}
         for metric_key, attr_name in spec.attributes:
             value = metrics.get(metric_key)
+            if isinstance(value, (datetime, date)):
+                value = value.isoformat()
             if value is not None:
                 attrs[attr_name] = value
         return attrs or None

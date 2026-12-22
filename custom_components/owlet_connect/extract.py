@@ -7,6 +7,7 @@ re-used by the standalone CLI script.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -443,6 +444,70 @@ def _extract_env(
     metrics[f"{prefix}_insight"] = to_text(detail.get("historyInsight"))
     metrics[f"{prefix}_weekly_avg"] = weekly_avg
     metrics[f"{prefix}_history_avg"] = history_avg
+    # Full weekly / history statistics from EnvironmentInsightDetail.
+    metrics[f"{prefix}_weekly_min"] = to_num(detail.get("weeklyMin"))
+    metrics[f"{prefix}_weekly_max"] = to_num(detail.get("weeklyMax"))
+    metrics[f"{prefix}_weekly_min_condition"] = to_text(
+        detail.get("weeklyMinCondition")
+    )
+    metrics[f"{prefix}_weekly_max_condition"] = to_text(
+        detail.get("weeklyMaxCondition")
+    )
+    metrics[f"{prefix}_weekly_avg_condition"] = to_text(
+        detail.get("weeklyAvgCondition")
+    )
+    metrics[f"{prefix}_history_avg_condition"] = to_text(
+        detail.get("historyAvgCondition")
+    )
+
+    # Seven-day daily distributions (for the primary sensor's "daily" attribute).
+    daily: list[dict[str, Any]] = []
+    seven_day = camera.get("sevenDay")
+    if isinstance(seven_day, list):
+        for entry in seven_day:
+            if not isinstance(entry, dict):
+                continue
+            distribution = entry.get(day_key)
+            if not isinstance(distribution, dict):
+                continue
+            daily.append(
+                {
+                    "date": _date_text(entry.get("summaryDate")),
+                    "label": to_text(entry.get("dayLabelAbbreviated")),
+                    "min": to_num(distribution.get("min")),
+                    "max": to_num(distribution.get("max")),
+                    "avg": to_num(distribution.get("avg")),
+                    "condition": to_text(distribution.get("condition")),
+                }
+            )
+    daily.sort(key=lambda item: item.get("date") or "")
+    metrics[f"{prefix}_daily"] = daily
+
+    # Hourly history (last 48 points) for the primary sensor's "hourly" attribute.
+    hourly: list[dict[str, Any]] = []
+    history = detail.get("hourlyHistory")
+    if isinstance(history, list):
+        for point in history:
+            if not isinstance(point, dict):
+                continue
+            value = to_num(point.get("value"))
+            timestamp = parse_dt(point.get("dateTime"))
+            if value is None:
+                continue
+            hourly.append(
+                {
+                    "dateTime": timestamp.isoformat() if timestamp else None,
+                    "value": value,
+                }
+            )
+    metrics[f"{prefix}_hourly"] = hourly[-48:]
+
+
+def _date_text(value: Any) -> str | None:
+    parsed = parse_date(value)
+    if parsed is not None:
+        return parsed.isoformat()
+    return to_text(value)
 
 
 def _latest_env_day(seven_day: Any) -> dict[str, Any] | None:
@@ -625,6 +690,9 @@ def extract_cloud_profile(
     if isinstance(cry, dict) and cry:
         groups.add("cry")
         metrics["cry_total_events"] = to_num(cry.get("totalCryEvents"))
+        metrics["cry_report_date"] = parse_date(cry.get("reportDateStart"))
+        metrics["cry_night_window_start"] = to_text(cry.get("nightWindowStart"))
+        metrics["cry_night_window_end"] = to_text(cry.get("nightWindowEnd"))
         metrics["cry_night_quality"] = to_text(cry.get("nightQuality"))
         metrics["cry_night_quality_grade"] = to_text(cry.get("nightQualityGrade"))
         metrics["cry_insight_title"] = to_text(cry.get("cryInsightTitle"))
@@ -642,6 +710,26 @@ def extract_cloud_profile(
         metrics["cry_room_humidity_min"] = to_num(dig(cry, "roomHumidity", "min"))
         metrics["cry_room_humidity_avg"] = to_num(dig(cry, "roomHumidity", "avg"))
         metrics["cry_room_humidity_max"] = to_num(dig(cry, "roomHumidity", "max"))
+        cry_events: list[dict[str, Any]] = []
+        raw_cry_events = cry.get("cryEvents")
+        if isinstance(raw_cry_events, list):
+            for item in raw_cry_events:
+                if not isinstance(item, dict):
+                    continue
+                start = parse_dt(item.get("startTime"))
+                end = parse_dt(item.get("endTime"))
+                cry_events.append(
+                    {
+                        "start": start.isoformat() if start else None,
+                        "end": end.isoformat() if end else None,
+                        "duration": to_num(item.get("duration")),
+                        "room_temp": to_num(item.get("roomTemp")),
+                        "has_clip": bool(item.get("kinesisVideoStream")),
+                    }
+                )
+            cry_events.sort(key=lambda item: item.get("start") or "")
+        metrics["cry_events"] = cry_events
+        metrics["cry_clip_count"] = sum(1 for item in cry_events if item["has_clip"])
 
     # ----- Sleep window (prediction) -----
     if isinstance(sleep_window, dict) and (
@@ -684,3 +772,93 @@ def extract_cloud_profile(
                     )
 
     return metrics, groups
+
+
+# ---------------------------------------------------------------------------
+# Camera video clips (Owlet REST list + Kinesis Video stream references)
+# ---------------------------------------------------------------------------
+CLIP_EVENT_LABELS: dict[str, str] = {
+    "EVENT_TYPE_SERVICE_CAMERA_MOTION": "motion",
+    "EVENT_TYPE_SERVICE_CAMERA_SOUND": "sound",
+    "EVENT_TYPE_SERVICE_CAMERA_CRYING": "crying",
+    "EVENT_TYPE_SERVICE_CAMERA_CRY": "crying",
+}
+
+
+def clip_event_label(value: Any) -> str | None:
+    """Turn an Owlet clip event type into a short label."""
+    text = to_text(value)
+    if text is None:
+        return None
+    return CLIP_EVENT_LABELS.get(text, text)
+
+
+@dataclass(frozen=True)
+class ClipInfo:
+    """One recorded camera clip stored in AWS Kinesis Video Streams."""
+
+    stream: str
+    start: datetime
+    end: datetime
+    expire: datetime | None = None
+    name: str | None = None
+    event_type: str | None = None
+    event_label: str | None = None
+    event_start: datetime | None = None
+    service: str | None = None
+    profile: str | None = None
+    is_premium: bool | None = None
+
+
+def parse_clips(payload: Any) -> list[ClipInfo]:
+    """Parse the Owlet clips response into ClipInfo objects sorted by start."""
+    if isinstance(payload, dict):
+        items = payload.get("clips")
+    else:
+        items = payload
+    if not isinstance(items, list):
+        return []
+    clips: list[ClipInfo] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        stream = to_text(item.get("kinesisVideoStream"))
+        start = parse_dt(item.get("startTime"))
+        end = parse_dt(item.get("endTime"))
+        if not stream or start is None or end is None:
+            continue
+        event = item.get("event") if isinstance(item.get("event"), dict) else {}
+        event_type = to_text(event.get("eventType"))
+        is_premium = item.get("isPremium")
+        clips.append(
+            ClipInfo(
+                stream=stream,
+                start=start,
+                end=end,
+                expire=parse_dt(item.get("expireTime")),
+                name=to_text(item.get("name")),
+                event_type=event_type,
+                event_label=clip_event_label(event_type),
+                event_start=parse_dt(event.get("startTime")),
+                service=to_text(item.get("service")),
+                profile=to_text(item.get("profile")),
+                is_premium=is_premium if isinstance(is_premium, bool) else None,
+            )
+        )
+    clips.sort(key=lambda clip: clip.start)
+    return clips
+
+
+def extract_clip_metrics(clips: list[ClipInfo] | None) -> dict[str, Any]:
+    """Flatten the clip list into sensor-friendly metrics."""
+    if clips is None:
+        return {}
+    latest = clips[-1] if clips else None
+    return {
+        "clip_count": len(clips),
+        "latest_clip_start": latest.start if latest else None,
+        "latest_clip_end": latest.end if latest else None,
+        "latest_clip_event": latest.event_label if latest else None,
+        "latest_clip_name": latest.name if latest else None,
+        "latest_clip_stream": latest.stream if latest else None,
+    }

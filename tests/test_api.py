@@ -17,6 +17,7 @@ from custom_components.owlet_connect.const import ENVIRONMENTS, REGION_EU, REGIO
 
 from .conftest import (
     ACCOUNT,
+    CLIPS,
     FIREBASE_REFRESH,
     FIREBASE_SIGNIN,
     INSIGHTS,
@@ -26,7 +27,9 @@ from .conftest import (
     SLEEP_WINDOW,
 )
 from .helpers import (
+    ACCOUNT_CLIPS_URL,
     ACCOUNT_URL,
+    CLIPS_RE,
     IDENTITY_RE,
     INSIGHTS_RE,
     PROD,
@@ -307,3 +310,40 @@ async def test_sleep_window_payload(aioclient_mock, api_session):
     aioclient_mock.get(SLEEP_WINDOW_URL, json=SLEEP_WINDOW)
     window = await client.async_get_sleep_window("profile-1")
     assert window["predictionId"] == "pred-1"
+
+
+async def test_clips_endpoints(aioclient_mock, api_session):
+    client = await _signed_in_client(aioclient_mock, api_session)
+    aioclient_mock.get(CLIPS_RE, json={"clips": CLIPS})
+    aioclient_mock.get(ACCOUNT_CLIPS_URL, json={"clips": CLIPS})
+
+    clips = await client.async_get_clips(
+        "profile-1",
+        time_zone="America/New_York",
+        start_date=date(2026, 12, 16),
+        end_date=date(2026, 12, 23),
+    )
+    assert [clip["kinesisVideoStream"] for clip in clips] == [
+        "emma-camera-stream-1",
+        "emma-camera-stream-2",
+    ]
+    [call] = _calls(
+        aioclient_mock, "GET", "/v2/accounts/uid-123456/profiles/profile-1/clips"
+    )
+    query = parse_qs(urlsplit(call[1]).query)
+    assert query == {
+        "startDate": ["2026-12-16"],
+        "endDate": ["2026-12-23"],
+        "timeZone": ["America/New_York"],
+    }
+
+    account_clips = await client.async_get_account_clips()
+    assert len(account_clips) == 2
+    account_calls = _calls(aioclient_mock, "GET", "/v2/accounts/uid-123456/clips")
+    assert len(account_calls) == 1
+
+
+async def test_account_clips_404_returns_empty(aioclient_mock, api_session):
+    client = await _signed_in_client(aioclient_mock, api_session)
+    aioclient_mock.get(ACCOUNT_CLIPS_URL, status=404, json={"message": "not found"})
+    assert await client.async_get_account_clips() == []

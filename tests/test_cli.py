@@ -25,6 +25,7 @@ def _args(**overrides) -> argparse.Namespace:
         "password": "secret",
         "region": "prod",
         "no_ayla": False,
+        "no_clips": False,
         "timezone": "UTC",
         "temperature_unit": "F",
         "dump": None,
@@ -58,6 +59,10 @@ async def test_cli_json_summary(aioclient_mock, monkeypatch, capsys):
     assert profile["metrics"]["total_sleep_minutes"] == 612
     assert profile["metrics"]["sleep_grade"] == "RESTFUL"
     assert "camera" in profile["groups"]
+    assert "clips" in profile["groups"]
+    assert profile["clip_count"] == 2
+    assert profile["metrics"]["latest_clip_event"] == "crying"
+    assert profile["metrics"]["latest_clip_stream"] == "emma-camera-stream-2"
     ayla_entry = out["ayla"]["A1B2C3D4"]
     assert ayla_entry["vitals"]["ox"] == 98
     assert ayla_entry["vitals"]["hr"] == 120
@@ -81,7 +86,24 @@ async def test_cli_no_ayla_and_dump(aioclient_mock, monkeypatch, capsys, tmp_pat
     assert dump["account"]["email"] == "test@example.com"
     assert dump["profiles"][0]["givenName"] == "Emma"
     assert len(dump["profile"]["profile-1"]["insights"]["morningReports"]) == 2
+    assert len(dump["profile"]["profile-1"]["clips"]) == 2
+    assert "latest clip:" in captured
     assert "ayla_devices" not in dump
+
+
+async def test_cli_no_clips(aioclient_mock, monkeypatch, capsys):
+    _patch_session(monkeypatch, aioclient_mock)
+    register_cloud(aioclient_mock)
+
+    rc = await owlet_cli._async_run(_args(no_ayla=True, no_clips=True))
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    profile = out["profiles"]["profile-1"]
+    assert "clips" not in profile["groups"]
+    assert profile["clip_count"] == 0
+    assert not [
+        call for call in aioclient_mock.mock_calls if call[1].path.endswith("/clips")
+    ]
 
 
 async def test_cli_missing_credentials(capsys, monkeypatch):

@@ -34,17 +34,24 @@ from .api import (
     OwletApiError,
     OwletAuthError,
 )
+from .aws import OwletAwsClient
 from .ayla import OwletAylaAuthError, OwletAylaClient, OwletAylaError
 from .const import (
+    CLIP_LOOKBACK_DAYS,
     CONF_CLOUD_INTERVAL,
+    CONF_ENABLE_CLIPS,
     CONF_LIVE_INTERVAL,
     DEFAULT_CLOUD_INTERVAL,
+    DEFAULT_ENABLE_CLIPS,
     DEFAULT_LIVE_INTERVAL,
     DOMAIN,
 )
 from .extract import (
+    ClipInfo,
+    extract_clip_metrics,
     extract_cloud_profile,
     live_metrics,
+    parse_clips,
     profile_id as _profile_id,
     profile_name as _profile_name,
     profile_type as _profile_type,
@@ -77,6 +84,12 @@ class ProfileCloud:
     metrics: dict[str, Any]
     groups: set[str]
     raw: dict[str, Any] = field(default_factory=dict)
+    clips: list[ClipInfo] = field(default_factory=list)
+    has_camera: bool = False
+
+    @property
+    def latest_clip(self) -> ClipInfo | None:
+        return self.clips[-1] if self.clips else None
 
 
 @dataclass
@@ -140,6 +153,40 @@ class OwletRuntimeData:
     client: OwletApiClient
     cloud: OwletCloudCoordinator
     ayla: OwletAylaCoordinator | None = None
+    aws: OwletAwsClient | None = None
+
+
+def _camera_services_by_profile(
+    services: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Map profile ids to the first camera service linked to that profile."""
+    cameras: dict[str, dict[str, Any]] = {}
+    for service in services:
+        if not isinstance(service, dict):
+            continue
+        device = service.get("device") if isinstance(service.get("device"), dict) else {}
+        service_type = str(service.get("serviceType") or "").strip().upper()
+        device_type = str(device.get("deviceType") or "").strip().upper()
+        # Real payloads use "SERVICE_TYPE_CAMERA" / "DEVICE_TYPE_CAMERA" (or
+        # DEVICE_TYPE_CAMERA2 / CAMERA3); tolerate bare "CAMERA" as well.
+        if "CAMERA" not in service_type and "CAMERA" not in device_type:
+            continue
+        entries = service.get("profiles")
+        if not isinstance(entries, (list, tuple, set)):
+            continue
+        for entry in entries:
+            pid: str | None = None
+            if isinstance(entry, str):
+                pid = _resource_id(entry, "profiles") or entry.strip()
+            elif isinstance(entry, dict):
+                pid = entry.get("id") or _resource_id(entry.get("name"), "profiles")
+            if isinstance(pid, str) and pid and pid not in cameras:
+                cameras[pid] = {
+                    "dsn": device.get("dsn"),
+                    "firmwareVersion": device.get("firmwareVersion"),
+                    "deviceType": device.get("deviceType"),
+                }
+    return cameras
 
 
 # ---------------------------------------------------------------------------
@@ -167,6 +214,47 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             update_interval=timedelta(seconds=interval),
         )
         self.client = client
+        self.clips_enabled = bool(
+            entry.options.get(CONF_ENABLE_CLIPS, DEFAULT_ENABLE_CLIPS)
+        )
+
+    @staticmethod
+    def _clip_matches_profile(clip: dict[str, Any], profile_id: str) -> bool:
+        value = clip.get("profile")
+        if not isinstance(value, str) or not value:
+            return True
+        return (_resource_id(value, "profiles") or value) == profile_id
+
+    async def _async_fetch_clips(
+        self, profile_id: str, *, time_zone: str, today: Any
+    ) -> list[ClipInfo] | None:
+        """Fetch the recent clip list for a profile (None when it failed)."""
+        start = today - timedelta(days=CLIP_LOOKBACK_DAYS - 1)
+        end = today + timedelta(days=1)
+        try:
+            raw = await self.client.async_get_clips(
+                profile_id,
+                time_zone=time_zone,
+                start_date=start,
+                end_date=end,
+            )
+        except OwletAuthError:
+            raise
+        except OwletApiError as err:
+            _LOGGER.debug(
+                "Could not fetch clips for profile %s (%s); trying the account clip list",
+                profile_id,
+                err,
+            )
+            try:
+                raw = await self.client.async_get_account_clips()
+            except OwletAuthError:
+                raise
+            except OwletApiError as err2:
+                _LOGGER.warning("Could not fetch Owlet clips: %s", err2)
+                return None
+            raw = [clip for clip in raw if self._clip_matches_profile(clip, profile_id)]
+        return parse_clips(raw)
 
     async def _async_fetch_insights(
         self,
@@ -210,6 +298,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         time_zone: str,
         temperature_unit: str,
         today: Any,
+        cameras: dict[str, dict[str, Any]],
     ) -> tuple[str, ProfileCloud] | None:
         profile_id = _profile_id(profile)
         if not profile_id:
@@ -218,6 +307,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
 
         previous = self.data.profile_data.get(profile_id) if self.data else None
         previous_raw = previous.raw if previous else {}
+        camera_info = cameras.get(profile_id)
 
         insights: Any = None
         window: Any = None
@@ -254,6 +344,21 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             sessions = previous_raw.get("sleep_sessions")
 
         metrics, groups = extract_cloud_profile(insights, window, sessions)
+        has_camera = (
+            camera_info is not None or "camera" in groups or "cry" in groups
+        )
+
+        clips: list[ClipInfo] | None = None
+        if self.clips_enabled and has_camera:
+            clips = await self._async_fetch_clips(
+                profile_id, time_zone=time_zone, today=today
+            )
+            if clips is None and previous is not None:
+                clips = previous.clips
+        if clips is not None:
+            groups.add("clips")
+            metrics.update(extract_clip_metrics(clips))
+
         if previous is not None:
             # Keep optional sensor groups that were present before, so entities
             # do not disappear when a single poll returns partial data.
@@ -270,6 +375,8 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 "sleep_window": window,
                 "sleep_sessions": sessions,
             },
+            clips=clips or [],
+            has_camera=has_camera,
         )
 
     async def _async_update_data(self) -> OwletCloudData:
@@ -323,6 +430,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             _LOGGER.warning("Could not fetch Owlet devices: %s", err)
             devices = previous_devices
 
+        cameras = _camera_services_by_profile(services)
         try:
             results = await asyncio.gather(
                 *(
@@ -331,6 +439,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                         time_zone=time_zone,
                         temperature_unit=temperature_unit,
                         today=today,
+                        cameras=cameras,
                     )
                     for profile in profiles
                 )

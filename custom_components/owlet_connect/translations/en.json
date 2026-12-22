@@ -21,6 +21,14 @@
         "data": {
           "password": "Password"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Owlet Connect",
+        "description": "Change the region or re-enter the password for {email}.",
+        "data": {
+          "region": "Region",
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -31,7 +39,8 @@
     },
     "abort": {
       "already_configured": "This Owlet account is already configured.",
-      "reauth_successful": "Re-authentication was successful."
+      "reauth_successful": "Re-authentication was successful.",
+      "reconfigure_successful": "Configuration updated."
     }
   },
   "options": {
@@ -41,11 +50,13 @@
         "data": {
           "enable_ayla": "Enable live Sock telemetry (Ayla)",
           "live_interval": "Live telemetry interval (seconds)",
-          "cloud_interval": "Cloud summary interval (seconds)"
+          "cloud_interval": "Cloud summary interval (seconds)",
+          "enable_clips": "Enable camera clips (AWS Kinesis Video)"
         },
         "data_description": {
           "live_interval": "How often to poll the sock's REAL_TIME_VITALS property (15-3600 s, default 30).",
-          "cloud_interval": "How often to refresh profiles, insights, sleep window and sleep sessions (15-3600 s, default 900)."
+          "cloud_interval": "How often to refresh profiles, insights, sleep window, sleep sessions and camera clips (15-3600 s, default 900).",
+          "enable_clips": "Lists the account's recorded camera clips and exposes a camera entity that streams the latest clip (MP4/HLS via AWS Kinesis Video)."
         }
       }
     }

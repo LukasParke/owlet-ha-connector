@@ -5,9 +5,12 @@ thermometer / camera environment summaries) using the same cloud APIs as the
 Owlet Android apps:
 
 * Firebase Authentication + Owlet v2 REST API for profiles, sleep insights,
-  sleep sessions, predicted sleep windows and room-environment summaries.
+  sleep sessions, predicted sleep windows, room-environment summaries and
+  recorded camera clips.
 * Ayla Networks cloud (optional) for live sock telemetry
-  (``REAL_TIME_VITALS``).
+  (``REAL_TIME_VITALS``) and base-station control.
+* AWS STS + Kinesis Video (optional) to stream the latest recorded camera clip
+  and decode a still frame from it.
 """
 
 from __future__ import annotations
@@ -27,11 +30,14 @@ from .api import (
     OwletApiError,
     OwletAuthError,
 )
+from .aws import OwletAwsClient
 from .ayla import OwletAylaClient
 from .const import (
     CONF_ENABLE_AYLA,
+    CONF_ENABLE_CLIPS,
     CONF_REGION,
     DEFAULT_ENABLE_AYLA,
+    DEFAULT_ENABLE_CLIPS,
     DOMAIN,
     ENVIRONMENTS,
 )
@@ -48,6 +54,7 @@ PLATFORMS: list[Platform] = [
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
     Platform.SWITCH,
+    Platform.CAMERA,
 ]
 
 
@@ -103,11 +110,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 )
         ayla = ayla_coordinator
 
+    aws: OwletAwsClient | None = None
+    enable_clips = entry.options.get(
+        CONF_ENABLE_CLIPS, entry.data.get(CONF_ENABLE_CLIPS, DEFAULT_ENABLE_CLIPS)
+    )
+    if enable_clips:
+        # Used for camera clips: STS AssumeRoleWithWebIdentity with the
+        # Firebase ID token + Kinesis Video GetClip / GetHLSStreamingSessionURL.
+        aws = OwletAwsClient(session, client.async_get_id_token)
+
     runtime = OwletRuntimeData(
         entry_id=entry.entry_id,
         client=client,
         cloud=cloud,
         ayla=ayla,
+        aws=aws,
     )
     entry.runtime_data = runtime
 

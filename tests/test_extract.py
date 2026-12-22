@@ -7,8 +7,12 @@ from datetime import date, datetime, timedelta, timezone
 
 from custom_components.owlet_connect.extract import (
     ALARM_BITS,
+    ClipInfo,
+    clip_event_label,
+    extract_clip_metrics,
     extract_cloud_profile,
     live_metrics,
+    parse_clips,
     parse_dt,
     parse_realtime_vitals,
     vitals_from_properties,
@@ -18,6 +22,7 @@ from custom_components.owlet_connect.extract import (
 from .conftest import (
     AYLA_PROPERTIES,
     AYLA_PROPERTIES_V2,
+    CLIPS,
     INSIGHTS,
     SLEEP_SESSIONS,
     SLEEP_WINDOW,
@@ -132,6 +137,9 @@ def test_extract_cloud_profile_full_snapshot():
 
     # Cry report
     assert metrics["cry_total_events"] == 2
+    assert metrics["cry_report_date"] == date(2026, 12, 21)
+    assert metrics["cry_night_window_start"] == "19:30:00"
+    assert metrics["cry_night_window_end"] == "07:00:00"
     assert metrics["cry_night_quality_grade"] == "A"
     assert metrics["cry_quiet_time"] == 420
     assert metrics["cry_room_temperature_avg"] == 70.5
@@ -176,6 +184,133 @@ def test_extract_cloud_profile_partial_payload():
     assert metrics["env_temperature_history_avg"] == 21.0
     assert metrics["env_humidity_avg"] == 48.0
     assert metrics["env_noise_avg"] is None
+
+
+def test_extract_cloud_profile_environment_detail():
+    metrics, _groups = extract_cloud_profile(INSIGHTS)
+
+    # Weekly min/max/average and long-term history conditions.
+    assert metrics["env_temperature_weekly_min"] == 66.0
+    assert metrics["env_temperature_weekly_max"] == 74.0
+    assert metrics["env_temperature_weekly_min_condition"] == "COOL"
+    assert metrics["env_temperature_weekly_max_condition"] == "IN_RANGE"
+    assert metrics["env_temperature_weekly_avg_condition"] == "IN_RANGE"
+    assert metrics["env_temperature_history_avg_condition"] == "IN_RANGE"
+    assert metrics["env_humidity_weekly_min"] == 30.0
+    assert metrics["env_humidity_weekly_min_condition"] == "DRY"
+    assert metrics["env_noise_weekly_max"] == 60.0
+    assert metrics["env_noise_weekly_max_condition"] == "LOUD"
+
+    # Seven-day daily distributions.
+    assert metrics["env_temperature_daily"] == [
+        {
+            "date": "2026-12-20",
+            "label": "Sat",
+            "min": 65.0,
+            "max": 73.0,
+            "avg": 69.0,
+            "condition": "COOL",
+        },
+        {
+            "date": "2026-12-21",
+            "label": "Sun",
+            "min": 66.0,
+            "max": 74.0,
+            "avg": 71.0,
+            "condition": "IN_RANGE",
+        },
+    ]
+    assert metrics["env_humidity_daily"][1]["avg"] == 43.0
+    assert metrics["env_noise_daily"][1]["max"] == 60.0
+
+    # Hourly history.
+    assert metrics["env_temperature_hourly"] == [
+        {"dateTime": "2026-12-22T08:00:00+00:00", "value": 70.0},
+        {"dateTime": "2026-12-22T09:00:00+00:00", "value": 71.0},
+    ]
+    assert metrics["env_humidity_hourly"][0]["value"] == 42.0
+    assert metrics["env_noise_hourly"][1]["value"] == 38.0
+
+
+def test_extract_cloud_profile_cry_events():
+    metrics, _groups = extract_cloud_profile(INSIGHTS)
+    events = metrics["cry_events"]
+    assert len(events) == 2
+    assert events[0] == {
+        "start": "2026-12-21T22:00:00-05:00",
+        "end": "2026-12-21T22:02:00-05:00",
+        "duration": 120,
+        "room_temp": 70.0,
+        "has_clip": True,
+    }
+    assert events[1]["has_clip"] is False
+    assert "thumbnail" not in events[1]
+    assert metrics["cry_clip_count"] == 1
+
+
+def test_parse_clips_and_metrics():
+    parsed = parse_clips({"clips": [CLIPS[1], CLIPS[0]]})
+    assert len(parsed) == 2
+    first, latest = parsed
+    assert isinstance(first, ClipInfo)
+    # Sorted by start time even when the API returns them out of order.
+    assert first.stream == "emma-camera-stream-1"
+    assert first.start == datetime(2026, 12, 22, 9, 50, tzinfo=timezone.utc)
+    assert first.end == datetime(2026, 12, 22, 9, 50, 30, tzinfo=timezone.utc)
+    assert first.expire == datetime(2027, 1, 20, 9, 50, 30, tzinfo=timezone.utc)
+    assert first.event_type == "EVENT_TYPE_SERVICE_CAMERA_MOTION"
+    assert first.event_label == "motion"
+    assert first.event_start == datetime(2026, 12, 22, 9, 50, tzinfo=timezone.utc)
+    assert first.is_premium is False
+    assert first.name.endswith("/clips/clip-1")
+    assert latest.stream == "emma-camera-stream-2"
+    assert latest.event_label == "crying"
+    assert latest.is_premium is True
+
+    metrics = extract_clip_metrics(parsed)
+    assert metrics == {
+        "clip_count": 2,
+        "latest_clip_start": datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
+        "latest_clip_end": datetime(2026, 12, 22, 10, 0, 30, tzinfo=timezone.utc),
+        "latest_clip_event": "crying",
+        "latest_clip_name": "accounts/acct-key-1/profiles/profile-1/clips/clip-2",
+        "latest_clip_stream": "emma-camera-stream-2",
+    }
+    assert extract_clip_metrics([]) == {
+        "clip_count": 0,
+        "latest_clip_start": None,
+        "latest_clip_end": None,
+        "latest_clip_event": None,
+        "latest_clip_name": None,
+        "latest_clip_stream": None,
+    }
+    assert extract_clip_metrics(None) == {}
+
+
+def test_parse_clips_tolerates_bad_entries():
+    assert parse_clips(None) == []
+    assert parse_clips({"clips": "nope"}) == []
+    assert parse_clips([]) == []
+    # Raw list payload is accepted too.
+    assert len(parse_clips([CLIPS[0]])) == 1
+    assert parse_clips(
+        {
+            "clips": [
+                {"kinesisVideoStream": "s", "startTime": "bad", "endTime": "bad"},
+                {"startTime": "2026-12-22T10:00:00+0000", "endTime": "2026-12-22T10:00:30+0000"},
+                "not a dict",
+            ]
+        }
+    ) == []
+
+
+def test_clip_event_labels():
+    assert clip_event_label("EVENT_TYPE_SERVICE_CAMERA_MOTION") == "motion"
+    assert clip_event_label("EVENT_TYPE_SERVICE_CAMERA_SOUND") == "sound"
+    assert clip_event_label("EVENT_TYPE_SERVICE_CAMERA_CRYING") == "crying"
+    assert clip_event_label("EVENT_TYPE_SERVICE_CAMERA_CRY") == "crying"
+    assert clip_event_label("EVENT_TYPE_SOMETHING_ELSE") == "EVENT_TYPE_SOMETHING_ELSE"
+    assert clip_event_label(None) is None
 
 
 def _props(items):

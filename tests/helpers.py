@@ -16,6 +16,7 @@ from .conftest import (
     AYLA_DEVICES,
     AYLA_PROPERTIES,
     AYLA_TOKEN,
+    CLIPS,
     DEVICES,
     FIREBASE_SIGNIN,
     INSIGHTS,
@@ -39,6 +40,36 @@ SLEEP_WINDOW_URL = f"{PROD}/v2/accounts/{UID}/profiles/profile-1/sleep-window"
 SLEEP_SESSIONS_RE = re.compile(
     rf"https://accounts\.owletdata\.com/v1/accounts/{UID}/profiles/profile-1/sleep-sessions\?.*"
 )
+CLIPS_RE = re.compile(
+    rf"https://accounts\.owletdata\.com/v2/accounts/{UID}/profiles/profile-1/clips\?.*"
+)
+ACCOUNT_CLIPS_URL = f"{PROD}/v2/accounts/{UID}/clips"
+
+# AWS STS + Kinesis Video mocks
+AWS_REGION = "us-east-2"
+STS_URL = f"https://sts.{AWS_REGION}.amazonaws.com/"
+KVS_ENDPOINT_URL = f"https://kinesisvideo.{AWS_REGION}.amazonaws.com/getDataEndpoint"
+KVS_DATA_ENDPOINT = "https://kvs-data.example"
+KVS_HLS_URL = f"{KVS_DATA_ENDPOINT}/getHLSStreamingSessionURL"
+KVS_CLIP_URL = f"{KVS_DATA_ENDPOINT}/getClip"
+HLS_PLAYBACK_URL = "https://kvs-data.example/hls/session.m3u8?SessionToken=abc123"
+FAKE_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 32
+
+STS_RESPONSE_XML = """<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+  <AssumeRoleWithWebIdentityResult>
+    <AssumedRoleUser>
+      <Arn>arn:aws:sts::750865101069:assumed-role/owlet-enduser-mobile-client/owlet-connect</Arn>
+      <AssumedRoleId>AROAEXAMPLE:owlet-connect</AssumedRoleId>
+    </AssumedRoleUser>
+    <Credentials>
+      <AccessKeyId>ASIAEXAMPLEACCESSKEY</AccessKeyId>
+      <SecretAccessKey>example-secret-access-key</SecretAccessKey>
+      <SessionToken>example-session-token</SessionToken>
+      <Expiration>2099-01-01T00:00:00Z</Expiration>
+    </Credentials>
+  </AssumeRoleWithWebIdentityResult>
+  <ResponseMetadata><RequestId>req-1</RequestId></ResponseMetadata>
+</AssumeRoleWithWebIdentityResponse>"""
 
 IDENTITY_RE = re.compile(
     r"https://identitytoolkit\.googleapis\.com/v1/accounts:signInWithPassword\?.*"
@@ -75,7 +106,9 @@ def sequence(*responses: dict[str, Any]) -> Callable[..., Any]:
     async def side_effect(method: str, url: Any, data: Any):
         if not items:
             raise AssertionError(f"Unexpected extra request: {method} {url}")
-        kwargs = items.pop(0)
+        kwargs = dict(items.pop(0))
+        if "content" in kwargs:
+            kwargs["response"] = kwargs.pop("content")
         return AiohttpClientMockResponse(method=method, url=url, **kwargs)
 
     return side_effect
@@ -91,6 +124,8 @@ def register_cloud(mock: AiohttpClientMocker, *, insights: dict | None = None) -
     mock.get(INSIGHTS_RE, json=insights if insights is not None else INSIGHTS)
     mock.get(SLEEP_WINDOW_URL, json=SLEEP_WINDOW)
     mock.get(SLEEP_SESSIONS_RE, json=SLEEP_SESSIONS)
+    mock.get(CLIPS_RE, json={"clips": CLIPS})
+    mock.get(ACCOUNT_CLIPS_URL, json={"clips": CLIPS})
 
 
 def register_ayla(mock: AiohttpClientMocker, vitals: dict | None = None) -> None:
@@ -118,3 +153,39 @@ def register_ayla(mock: AiohttpClientMocker, vitals: dict | None = None) -> None
         json={"datapoint": {"value": 1}},
     )
     mock.get(AYLA_PROPS_URL, json=props)
+
+
+def register_aws(
+    mock: AiohttpClientMocker,
+    *,
+    hls_url: str = HLS_PLAYBACK_URL,
+    clip: bytes = FAKE_MP4,
+) -> None:
+    """Register AWS STS + Kinesis Video responses for camera clip tests."""
+    mock.post(STS_URL, text=STS_RESPONSE_XML, headers={"Content-Type": "text/xml"})
+    mock.post(KVS_ENDPOINT_URL, json={"DataEndpoint": KVS_DATA_ENDPOINT})
+    mock.post(KVS_HLS_URL, json={"HLSStreamingSessionURL": hls_url})
+    mock.post(KVS_CLIP_URL, content=clip, headers={"Content-Type": "video/mp4"})
+
+
+def make_test_mp4() -> bytes:
+    """Create a tiny valid MP4 (3 frames, 64x48) for camera snapshot tests."""
+    import io
+
+    import av
+
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as container:
+        stream = container.add_stream("mpeg4", rate=5)
+        stream.width = 64
+        stream.height = 48
+        stream.pix_fmt = "yuv420p"
+        for index in range(3):
+            frame = av.VideoFrame(64, 48, "yuv420p")
+            for plane in frame.planes:
+                plane.update(bytes([100 + index * 10]) * plane.buffer_size)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return buffer.getvalue()

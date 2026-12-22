@@ -396,6 +396,12 @@ class OwletApiClient:
                 params["morningReportStartDate"] = start_date.isoformat()
             params["sleepSummary"] = "true"
             params["cryReports"] = "true"
+        return await self.async_get_insights_raw(profile_id, params)
+
+    async def async_get_insights_raw(
+        self, profile_id: str, params: dict[str, str]
+    ) -> dict[str, Any]:
+        """GET .../insights with an explicit query parameter dict."""
         payload = await self._request(
             "GET",
             f"v2/accounts/{self.uid}/profiles/{profile_id}/insights",
@@ -452,6 +458,13 @@ class OwletApiClient:
             "GET",
             f"v2/accounts/{self.uid}/profiles/{profile_id}/clips",
             params=params,
+        )
+        return [c for c in _as_list(payload, "clips") if isinstance(c, dict)]
+
+    async def async_get_account_clips(self) -> list[dict[str, Any]]:
+        """GET v2/accounts/{accountId}/clips (all clips of the account)."""
+        payload = await self._request(
+            "GET", f"v2/accounts/{self.uid}/clips", expect_404=[]
         )
         return [c for c in _as_list(payload, "clips") if isinstance(c, dict)]
 
