@@ -10,8 +10,8 @@ pytest-homeassistant-custom-component==0.13.375
 habluetooth==7.1.2
 bluetooth-auto-recovery==1.6.4
 # Camera platform dependencies (homeassistant.components.camera / stream) used
-# by the camera entity tests. Pillow is needed for PyAV's frame.to_image().
+# by the camera entity tests. Pillow (needed for PyAV's frame.to_image()) is
+# already pinned transitively by homeassistant==2026.10.4.
 PyTurboJPEG==1.8.3
 av==19.0.0
 numpy==2.3.2
-pillow==12.3.0
