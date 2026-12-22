@@ -6,4 +6,4 @@ pytest-homeassistant-custom-component==0.13.205
 aioresponses==0.7.9
 # pycares >= 4.10 starts a persistent shutdown thread that trips the
 # pytest-homeassistant-custom-component lingering-thread check on HA 2025.1.
-pycares==4.5.0
+pycares==4.9.0
