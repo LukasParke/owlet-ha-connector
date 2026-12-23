@@ -135,6 +135,12 @@ async def async_get_config_entry_diagnostics(
                 TO_REDACT,
             ),
             "options": dict(entry.options),
+            "enable_clips_effective": bool(
+                entry.options.get(
+                    CONF_ENABLE_CLIPS,
+                    entry.data.get(CONF_ENABLE_CLIPS, True),
+                )
+            ),
         },
         "cloud": cloud_diag,
         "ayla": ayla_diag,

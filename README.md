@@ -395,6 +395,24 @@ decoder; the integration adds no extra Python requirements.
 * **Only one control: the base station switch.** No alert pause, threshold or
   other settings writes are exposed (the Ayla client has an
   `async_write_property` helper if you want to build more).
+* **Camera-only accounts and "unknown" sensors.** With an Owlet camera but no
+  sock/birthdate, camera environment data (temperature, humidity, noise) is
+  fully populated, while sock sleep/health fields stay empty by design:
+  `morningReports` can return `sleepGrade: NO_BIRTHDATE` / `NOT_ENOUGH_DATA`
+  with null totals, `healthSummary` says "Use your Dream Sock to unlock
+  insights" and `sockWearingScore` is 0. `cryReport` can be
+  `nightQualityGrade: IN_PROGRESS` ("In Progress...") until Owlet finalizes
+  the night's report, so the cry event list is empty for that poll.
+* **Why the clips list can be empty.** Owlet only records event clips (~10 s
+  each, triggered by cry / sound / motion) when camera notifications for those
+  event types are enabled in the Owlet app for at least one device, and clip
+  retention depends on the account's subscription (free storage is short,
+  Owlet360 extends history). If `clips_profile` / `clips_account` both return
+  `ok (0 clip(s))` with payload `{"clips": []}` (visible in diagnostics), the
+  API has no clips for the account — enable Cry/Sound/Motion notifications in
+  the Owlet app and check the retention/subscription shown there. Note that a
+  clip newer than the last cloud poll appears after the next refresh (default
+  15 min).
 * **Camera = recorded clips, not live TUTK video.** Live video from the Owlet
   camera uses ThroughTek (TUTK) P2P with proprietary libraries; that is not
   implemented here. Instead the camera entity plays the **latest recorded clip**
@@ -486,9 +504,12 @@ metrics. For troubleshooting it also includes:
   requests.
 * per-profile `debug` — outcome of the insights request(s) (`insights: "ok"` or
   `"ok_reduced"`, `insights_first_error`, `insights_keys`), sleep window /
-  sessions errors, and every clip endpoint attempt (`clips_profile`,
-  `clips_account`, `clips_today`, `clips_day_…`, `clips_source`,
-  `clips_raw_count`).
+  sessions outcomes (`sleep_window`, `sleep_sessions` = `ok (N day(s))`,
+  `empty`, `unavailable` or an `*_error`), and every clip endpoint attempt
+  (`clips_profile`, `clips_account`, `clips_today`, `clips_day_…`,
+  `clips_source`, `clips_raw_count`).
+* `entry.enable_clips_effective` — whether clip fetching/AWS is active for the
+  entry (option falls back to the default, which is on).
 * per-profile `raw_insights` and `raw_clips` — the raw API payloads (child
   names and camera data included; review before sharing publicly).
 * `clips_profile_payload` / `clips_account_payload` — the exact response body
@@ -511,7 +532,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 92 tests
+pytest                                 # 93 tests
 ```
 
 Layout:

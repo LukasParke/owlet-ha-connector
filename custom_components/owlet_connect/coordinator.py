@@ -447,6 +447,10 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             _LOGGER.debug("Could not fetch sleep window for %s: %s", profile_id, err)
             debug["sleep_window_error"] = str(err)
             window = previous_raw.get("sleep_window")
+        else:
+            debug["sleep_window"] = (
+                "ok" if isinstance(window, dict) and window else "unavailable"
+            )
 
         try:
             sessions = await self.client.async_get_sleep_sessions(
@@ -461,6 +465,16 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
             _LOGGER.debug("Could not fetch sleep sessions for %s: %s", profile_id, err)
             debug["sleep_sessions_error"] = str(err)
             sessions = previous_raw.get("sleep_sessions")
+        else:
+            days = (
+                sessions.get("owletDays") if isinstance(sessions, dict) else None
+            )
+            if isinstance(days, list):
+                debug["sleep_sessions"] = (
+                    f"ok ({len(days)} day(s))" if days else "empty"
+                )
+            else:
+                debug["sleep_sessions"] = "unavailable"
 
         metrics, groups = extract_cloud_profile(insights, window, sessions)
         has_camera = (

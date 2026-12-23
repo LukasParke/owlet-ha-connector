@@ -482,7 +482,10 @@ async def test_diagnostics_redacts_secrets(hass: HomeAssistant, aioclient_mock):
     assert cloud_profile["metrics"]["env_temperature_avg"] == 71.0
     assert cloud_profile["debug"]["insights"] == "ok"
     assert cloud_profile["debug"]["insights_keys"][:1] == ["cameraSummary"]
+    assert cloud_profile["debug"]["sleep_window"] == "ok"
+    assert cloud_profile["debug"]["sleep_sessions"] == "ok (2 day(s))"
     assert cloud_profile["debug"]["clips_profile"] == "ok (2 clip(s))"
+    assert diagnostics["entry"]["enable_clips_effective"] is True
     assert cloud_profile["clips_source"] == "profile"
     assert cloud_profile["raw_insights"]["cameraSummary"]["temperatureUnit"] == "F"
     assert len(cloud_profile["raw_clips"]) == 2
@@ -1214,3 +1217,25 @@ async def test_account_clips_for_other_profile_are_recorded(
     assert profile.debug["clips_account_profiles"] == [
         "accounts/acct-key-1/profiles/other"
     ]
+
+
+async def test_missing_sleep_window_and_sessions_are_recorded(
+    hass: HomeAssistant, aioclient_mock
+):
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    # Registered first (first match wins) to override the default mocks.
+    aioclient_mock.get(SLEEP_WINDOW_URL, status=404, json={"message": "not found"})
+    aioclient_mock.get(SLEEP_SESSIONS_RE, status=404, json={"message": "not found"})
+    _register_cloud_manual(aioclient_mock, clips=CLIPS)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
+    assert profile.debug["sleep_window"] == "unavailable"
+    assert profile.debug["sleep_sessions"] == "unavailable"
+    assert profile.debug["insights"] == "ok"
+    assert "camera" in profile.groups
+    assert "window" not in profile.groups
+    assert "sessions" not in profile.groups
