@@ -737,6 +737,18 @@ class OwletRuntimeManager:
             )
         return await self._stream_server.async_start()
 
+    async def async_prewarm_stream(self) -> str:
+        """Bind the listener and start the producer ahead of the first viewer.
+
+        With keep-warm enabled this connects the native camera session and
+        caches the current H.264 GOP in the loopback server, so the first Home
+        Assistant stream client receives SPS/PPS/IDR immediately instead of
+        waiting for the P2P handshake and the next keyframe.
+        """
+        source = await self.async_get_stream_source()
+        await self._async_stream_client_connected()
+        return source
+
     async def async_run_stream_probe(self) -> MediaProbeResult:
         """Inspect bounded real media from inside Home Assistant Core."""
         async with self._media_probe_lock:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import time
 from typing import Any
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
@@ -114,6 +115,7 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
         self._attr_unique_id = f"{runtime.entry_id}_profile_{profile_id}_camera"
         self._image_cache: tuple[tuple[Any, ...], bytes] | None = None
         self._native_image_cache: tuple[float, bytes] | None = None
+        self._live_image_cache: tuple[float, bytes] | None = None
         self._native_snapshot_lock = asyncio.Lock()
 
     @property
@@ -256,8 +258,6 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
 
     async def _async_native_snapshot(self, manager: Any) -> bytes | None:
         """Capture and decode a native H.264 snapshot with a short cache."""
-        import time
-
         cached = self._native_image_cache
         if cached is not None and time.monotonic() - cached[0] < 5.0:
             return cached[1]
@@ -343,13 +343,22 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
         #    decoded to JPEG; cached briefly because snapshots open a short
         #    native camera session).
         manager = self._native_manager
-        if manager is not None and manager.snapshot_available:
+        if (
+            manager is not None
+            and manager.snapshot_available
+            and not manager.snapshot.stream_active
+        ):
             image = await self._async_native_snapshot(manager)
             if image:
                 return image
         if manager is not None and manager.stream_available and self.hass is not None:
-            # A live stream may already be active (snapshot_capture refuses
-            # while streaming); grab a frame from the loopback source instead.
+            # A live stream may already be active (either a viewer or the
+            # keep-warm producer); snapshot_capture refuses while streaming, so
+            # grab a frame from the warm loopback source instead. A short cache
+            # absorbs repeated thumbnail requests from dashboards.
+            cached = self._live_image_cache
+            if cached is not None and time.monotonic() - cached[0] < 2.0:
+                return cached[1]
             try:
                 native_source = await manager.async_get_stream_source()
                 if native_source:
@@ -360,6 +369,7 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
                         timeout=LIVE_SNAPSHOT_TIMEOUT,
                     )
                     if jpeg:
+                        self._live_image_cache = (time.monotonic(), jpeg)
                         return jpeg
             except Exception:  # noqa: BLE001
                 pass
@@ -423,7 +433,7 @@ async def async_setup_entry(
     def _native_configured() -> bool:
         return any(
             manager.snapshot.proprietary_files_present
-            or manager.snapshot.status != "not_prepared"
+            or manager.snapshot.status not in ("not_prepared", "stopped")
             for manager in runtime.native_managers.values()
         )
 

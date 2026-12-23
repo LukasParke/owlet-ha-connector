@@ -338,6 +338,7 @@ class _PrepareManager:
         self.probe_calls = 0
         self.acquire_errors: list[str] = []
         self.notifications = 0
+        self.stream_available = True
 
     async def async_refresh_proprietary_state(self):
         self.refresh_calls += 1
@@ -471,3 +472,75 @@ async def test_async_prepare_runtime_records_acquisition_failure(
     assert manager.acquire_errors == ["runtime_source_unavailable"]
     assert runtime.native_acquire_error.startswith("runtime_source_unavailable")
     assert manager.probe_calls == 0
+
+
+async def test_native_kms_credentials_are_cached(aioclient_mock, api_session):
+    adapter = await _adapter(aioclient_mock, api_session)
+    aioclient_mock.get(
+        KMS_URL,
+        json={"tutkid": "UID-C", "authKey": "AK-C", "password": "PW-C"},
+    )
+
+    first = await adapter.async_get_camera_credentials("OC0982091907118")
+    second = await adapter.async_get_camera_credentials("OC0982091907118")
+    assert first == second
+    kms_calls = [
+        call for call in aioclient_mock.mock_calls if "camera-kms" in str(call[1])
+    ]
+    assert len(kms_calls) == 1
+
+    adapter.invalidate("OC0982091907118")
+    third = await adapter.async_get_camera_credentials("OC0982091907118")
+    assert third == first
+    kms_calls = [
+        call for call in aioclient_mock.mock_calls if "camera-kms" in str(call[1])
+    ]
+    assert len(kms_calls) == 2
+
+
+class _PrewarmManager(_PrepareManager):
+    def __init__(self, *, present: bool):
+        super().__init__(present=present)
+        self.prewarm_calls = 0
+
+    async def async_prewarm_stream(self):
+        self.prewarm_calls += 1
+        return "http://127.0.0.1:9999/owlet-cam.ts"
+
+
+async def test_async_prepare_runtime_prewarms_when_keep_warm(tmp_path, monkeypatch):
+    from custom_components.owlet_connect.native import acquire
+
+    async def fake_ensure_qemu(hass, session, root):
+        return tmp_path / "qemu"
+
+    monkeypatch.setattr(acquire, "async_ensure_qemu", fake_ensure_qemu)
+    monkeypatch.setattr(acquire, "normalized_machine", lambda: "x86_64")
+    monkeypatch.setattr(acquire, "async_get_clientsession", lambda hass: None)
+
+    runtime = SimpleNamespace(
+        native_acquire_lock=asyncio.Lock(),
+        native_root=tmp_path,
+        native_acquire_error=None,
+        native_keep_warm=True,
+    )
+    manager = _PrewarmManager(present=True)
+    await acquire.async_prepare_runtime(
+        SimpleNamespace(), runtime, manager, "profile-1", allow_acquire=False
+    )
+    assert manager.probe_calls == 1
+    assert manager.prewarm_calls == 1
+
+    # keep-warm disabled: probe only, no pre-warm.
+    runtime_off = SimpleNamespace(
+        native_acquire_lock=asyncio.Lock(),
+        native_root=tmp_path,
+        native_acquire_error=None,
+        native_keep_warm=False,
+    )
+    manager_off = _PrewarmManager(present=True)
+    await acquire.async_prepare_runtime(
+        SimpleNamespace(), runtime_off, manager_off, "profile-1", allow_acquire=False
+    )
+    assert manager_off.probe_calls == 1
+    assert manager_off.prewarm_calls == 0

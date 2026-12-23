@@ -42,6 +42,8 @@ from .const import (
     CONF_ENABLE_CLIPS,
     CONF_LIVE_STREAM_URL,
     CONF_NATIVE_AUDIO,
+    CONF_NATIVE_IDLE_TIMEOUT,
+    CONF_NATIVE_KEEP_WARM,
     CONF_NATIVE_SENSORS,
     CONF_NATIVE_VIDEO,
     CONF_REGION,
@@ -52,10 +54,14 @@ from .const import (
     DEFAULT_ENABLE_CLIPS,
     DEFAULT_LIVE_STREAM_URL,
     DEFAULT_NATIVE_AUDIO,
+    DEFAULT_NATIVE_IDLE_TIMEOUT,
+    DEFAULT_NATIVE_KEEP_WARM,
     DEFAULT_NATIVE_SENSORS,
     DEFAULT_NATIVE_VIDEO,
     DOMAIN,
     ENVIRONMENTS,
+    MAX_NATIVE_IDLE_TIMEOUT,
+    MIN_NATIVE_IDLE_TIMEOUT,
 )
 from .coordinator import (
     OwletAylaCoordinator,
@@ -253,6 +259,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 entry.data.get(CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS),
             )
         )
+        keep_warm = bool(
+            entry.options.get(
+                CONF_NATIVE_KEEP_WARM,
+                entry.data.get(CONF_NATIVE_KEEP_WARM, DEFAULT_NATIVE_KEEP_WARM),
+            )
+        )
+        try:
+            idle_timeout = float(
+                entry.options.get(
+                    CONF_NATIVE_IDLE_TIMEOUT,
+                    entry.data.get(
+                        CONF_NATIVE_IDLE_TIMEOUT, DEFAULT_NATIVE_IDLE_TIMEOUT
+                    ),
+                )
+            )
+        except (TypeError, ValueError):
+            idle_timeout = float(DEFAULT_NATIVE_IDLE_TIMEOUT)
+        idle_timeout = max(
+            float(MIN_NATIVE_IDLE_TIMEOUT),
+            min(float(MAX_NATIVE_IDLE_TIMEOUT), idle_timeout),
+        )
+        runtime.native_keep_warm = keep_warm
+        runtime.native_cloud_adapter = adapter
         managers_by_dsn: dict[str, OwletRuntimeManager] = {}
         for profile_id, profile in cloud.data.profile_data.items():
             if not profile.has_camera or not profile.camera_dsn:
@@ -264,8 +293,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     root=native_root,
                     client=adapter,
                     camera_identifier=profile.camera_dsn,
-                    keep_warm=False,
-                    idle_disconnect_timeout=60.0,
+                    keep_warm=keep_warm,
+                    idle_disconnect_timeout=idle_timeout,
                     no_frame_timeout=15.0,
                     reconnect_backoff=30.0,
                     enable_audio=enable_audio,

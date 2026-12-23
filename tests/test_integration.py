@@ -27,6 +27,8 @@ from custom_components.owlet_connect.const import (
     CONF_LIVE_INTERVAL,
     CONF_LIVE_STREAM_URL,
     CONF_NATIVE_AUDIO,
+    CONF_NATIVE_IDLE_TIMEOUT,
+    CONF_NATIVE_KEEP_WARM,
     CONF_NATIVE_SENSORS,
     CONF_NATIVE_VIDEO,
     CONF_REGION,
@@ -104,8 +106,10 @@ def _make_entry(**kwargs) -> MockConfigEntry:
     }
     data.update(kwargs.pop("data", {}))
     options = dict(kwargs.pop("options", {}) or {})
-    # Tests never download the real runtime automatically unless they opt in.
+    # Tests never download the real runtime or hold the camera warm unless
+    # they explicitly opt in.
     options.setdefault(CONF_AUTO_PREPARE_NATIVE, False)
+    options.setdefault(CONF_NATIVE_KEEP_WARM, False)
     return MockConfigEntry(
         domain=DOMAIN,
         title="Owlet (test@example.com)",
@@ -418,6 +422,8 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
             CONF_NATIVE_VIDEO: True,
             CONF_NATIVE_AUDIO: False,
             CONF_NATIVE_SENSORS: True,
+            CONF_NATIVE_KEEP_WARM: True,
+            CONF_NATIVE_IDLE_TIMEOUT: 90,
             CONF_AUTO_PREPARE_NATIVE: True,
             CONF_BRIDGE_URL: "",
             CONF_LIVE_STREAM_URL: "",
@@ -436,6 +442,8 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
         CONF_NATIVE_VIDEO: True,
         CONF_NATIVE_AUDIO: False,
         CONF_NATIVE_SENSORS: True,
+        CONF_NATIVE_KEEP_WARM: True,
+        CONF_NATIVE_IDLE_TIMEOUT: 90,
         CONF_AUTO_PREPARE_NATIVE: True,
         CONF_BRIDGE_URL: "",
         CONF_LIVE_STREAM_URL: "",
@@ -1644,6 +1652,7 @@ class _FakeNativeManager:
         self.source = "http://127.0.0.1:9999/owlet-cam.ts"
         self.listeners: set = set()
         self.probe_calls = 0
+        self.prewarm_calls = 0
         self.capture_calls = 0
         self.shutdown_calls = 0
         _FakeNativeManager.created.append(self)
@@ -1658,6 +1667,10 @@ class _FakeNativeManager:
         self.listeners.add(listener)
         return lambda: self.listeners.discard(listener)
 
+    async def async_prewarm_stream(self):
+        self.prewarm_calls += 1
+        return self.source
+
     async def async_get_stream_source(self):
         return self.source
 
@@ -1671,7 +1684,10 @@ class _FakeNativeManager:
 
 async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioclient_mock):
     _FakeNativeManager.created = []
-    entry = _make_entry(data={CONF_ENABLE_AYLA: False}, options={CONF_ENABLE_CLIPS: False})
+    entry = _make_entry(
+        data={CONF_ENABLE_AYLA: False},
+        options={CONF_ENABLE_CLIPS: False, CONF_NATIVE_KEEP_WARM: True},
+    )
     entry.add_to_hass(hass)
     _register_cloud(aioclient_mock)
 
@@ -1692,8 +1708,10 @@ async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioc
     manager = _FakeNativeManager.created[0]
     assert manager.camera_identifier == "OC0982091907118"
     assert entry.runtime_data.native_managers == {"profile-1": manager}
-    # Auto-probed in the background because a runtime package is present.
+    # Auto-probed in the background because a runtime package is present, and
+    # pre-warmed because keep-warm is enabled.
     assert manager.probe_calls == 1
+    assert manager.prewarm_calls == 1
 
     # Native status + live room sensors.
     state = hass.states.get("sensor.owlet_emma_native_video_status")
@@ -1729,8 +1747,26 @@ async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioc
         assert manager.capture_calls == 1
         assert decode.call_count == 1
 
+    # While the stream is active (keep-warm or a viewer), still images skip
+    # the one-shot capture and grab a frame from the warm loopback source.
+    manager.snapshot.stream_active = True
+    manager.capture_calls = 0
+    with patch(
+        "custom_components.owlet_connect.camera._live_url_to_jpeg",
+        return_value=b"\xff\xd8\xff\xe0live\xff\xd9",
+    ) as live_grab:
+        live_image = await camera.async_camera_image()
+        assert live_image == b"\xff\xd8\xff\xe0live\xff\xd9"
+        live_again = await camera.async_camera_image()
+        assert live_again == live_image
+        assert manager.capture_calls == 0
+        assert live_grab.call_count == 1
+        assert live_grab.call_args[0][0] == "http://127.0.0.1:9999/owlet-cam.ts"
+    manager.snapshot.stream_active = False
+
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["native"]["enabled"] is True
+    assert diag["native"]["keep_warm"] is True
     native_manager = diag["native"]["managers"][0]
     assert native_manager["status"] == "ready"
     assert native_manager["stream_available"] is True
@@ -1785,6 +1821,8 @@ async def test_options_flow_validates_urls_and_saves_bridge_settings(
         CONF_NATIVE_VIDEO: True,
         CONF_NATIVE_AUDIO: False,
         CONF_NATIVE_SENSORS: True,
+        CONF_NATIVE_KEEP_WARM: False,
+        CONF_NATIVE_IDLE_TIMEOUT: 120,
         CONF_AUTO_PREPARE_NATIVE: False,
         CONF_BRIDGE_URL: "ftp://not-http",
         CONF_LIVE_STREAM_URL: "not-a-url",
@@ -1801,12 +1839,17 @@ async def test_options_flow_validates_urls_and_saves_bridge_settings(
         CONF_BRIDGE_URL: "invalid_bridge_url",
         CONF_LIVE_STREAM_URL: "invalid_live_stream_url",
     }
-    assert entry.options == {CONF_AUTO_PREPARE_NATIVE: False}
+    assert entry.options == {
+        CONF_AUTO_PREPARE_NATIVE: False,
+        CONF_NATIVE_KEEP_WARM: False,
+    }
 
     good_input = {
         **bad_input,
         CONF_BRIDGE_URL: f"{BRIDGE_URL}/",
         CONF_LIVE_STREAM_URL: "",
+        CONF_NATIVE_KEEP_WARM: True,
+        CONF_NATIVE_IDLE_TIMEOUT: 180,
         CONF_BRIDGE_INTERVAL: 15,
         CONF_BACKFILL: False,
     }
@@ -1816,6 +1859,8 @@ async def test_options_flow_validates_urls_and_saves_bridge_settings(
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[CONF_BRIDGE_URL] == BRIDGE_URL
+    assert entry.options[CONF_NATIVE_KEEP_WARM] is True
+    assert entry.options[CONF_NATIVE_IDLE_TIMEOUT] == 180
     assert entry.options[CONF_BRIDGE_INTERVAL] == 15
     assert entry.options[CONF_BACKFILL] is False
     assert entry.state is config_entries.ConfigEntryState.LOADED
@@ -1856,6 +1901,8 @@ async def test_options_flow_handles_runtime_package_upload(
         CONF_NATIVE_VIDEO: True,
         CONF_NATIVE_AUDIO: False,
         CONF_NATIVE_SENSORS: True,
+        CONF_NATIVE_KEEP_WARM: True,
+        CONF_NATIVE_IDLE_TIMEOUT: 180,
         CONF_AUTO_PREPARE_NATIVE: False,
         CONF_BRIDGE_URL: "",
         CONF_LIVE_STREAM_URL: "",

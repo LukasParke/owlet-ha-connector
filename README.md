@@ -104,6 +104,8 @@ Options (configurable later from the integration's **Configure** button):
 | Enable native live video streaming (embedded TUTK helper) | on | Use the embedded native runtime for live video/snapshots/live sensors once a `.owletcam` package is uploaded. |
 | Enable native live stream audio (experimental) | off | Incoming AAC-LC audio over the native stream. |
 | Enable native live room sensors | on | Expose the helper's live room sensors while the native stream is active. |
+| Keep native camera session warm (fast live view) | on | Pre-connects the native camera stream once the runtime is ready and keeps it connected, caching the current H.264 GOP in the loopback server so live view opens almost immediately. The camera allows one session, so the Owlet phone app may be unable to stream while HA holds it warm; turn off if you use the phone app for live view. |
+| Native idle disconnect timeout | `120` s | When keep-warm is off: how long the native camera session stays connected after the last viewer leaves (10–3600 s). Reopening within this window is instant. |
 | Automatically prepare native runtime (download + cache) | on | On first setup downloads the pinned Owlet Dream 3.36.0 bundle from APKPure (~230 MB), validates the ThroughTek library hashes, extracts/caches them privately, provisions `qemu-aarch64` on x86_64 hosts and downloads the helper from the `helper-0.9.4` release. Later restarts/updates reuse the cache. |
 | Manual runtime package upload (.owletcam / Owlet app archive) | – | Optional manual fallback. Stored privately under `<config>/owlet_connect/native/uploads`; ingested and probed automatically after saving. Normally not needed with automatic preparation. |
 | Live video bridge URL (Owlet-To-Rtsp) | – | Optional bridge base URL (`http://host:8088`) for live RTSP + live room sensors instead of / in addition to the native runtime. |
@@ -158,12 +160,44 @@ You can also turn off **Automatically prepare native runtime** and use the
 `owlet-cam-prepare.pyz` from the `helper-0.9.4` release (for example from a
 Dream app archive containing x86_64 libraries).
 
+**Speeding up live view (defaults in v0.4.2):**
+
+* **Keep-warm + pre-warm (on by default).** After the runtime probes `ready`,
+  the integration starts the native producer immediately, connects the camera
+  and lets the loopback server cache the current H.264 GOP (SPS/PPS/IDR). When
+  you open the camera entity, Home Assistant's stream worker receives the
+  cached keyframe straight away instead of waiting for the TUTK P2P handshake
+  (~10 s) and the next keyframe. Loading drops to the HLS player startup time.
+* **Idle timeout 120 s when keep-warm is off.** If you disable keep-warm to
+  coexist with the Owlet phone app, the session still stays connected for two
+  minutes after the last viewer leaves, so reopening is instant.
+* **Cached camera credentials.** The camera KMS credentials are cached in
+  memory for 10 minutes, removing an HTTPS round trip from stream start and
+  snapshot requests.
+* **Fast stills while streaming.** When the native stream is active/warm,
+  still-image requests decode a frame from the loopback source (2 s cache)
+  instead of opening a separate snapshot session.
+* **Optional lower-latency HLS settings** in `configuration.yaml` (global to
+  Home Assistant's stream component; defaults are `ll_hls: true`,
+  `part_duration: 1`, `segment_duration: 6`):
+
+  ```yaml
+  stream:
+    ll_hls: true
+    part_duration: 0.5
+    segment_duration: 4
+  ```
+
+  A shorter part duration lets the frontend start and advance playback sooner.
+  Keep `native_audio` off unless you need sound (video-only is lighter).
+
 Notes:
 
-* The native camera allows one session; close the Owlet app on phones while
-  streaming, or expect occasional reconnects. The integration disconnects 60 s
-  after the last viewer leaves and reconnects automatically when live view is
-  opened again.
+* The native camera allows one session; with **keep-warm on** the Owlet phone
+  app may not be able to start live view while Home Assistant holds the
+  session. Turn **Keep native camera session warm** off if you mostly watch in
+  the Owlet app; HA then reconnects automatically when live view is opened and
+  keeps the session for `native_idle_timeout` seconds (default 120).
 * Native live room sensors (`sensor.owlet_<name>_native_live_*`) update only
   while the native stream session is active (the helper reports temperature,
   humidity, noise, brightness and Wi-Fi RSSI from the video frame info and
@@ -667,7 +701,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 122 tests
+pytest                                 # 124 tests
 ```
 
 Layout:

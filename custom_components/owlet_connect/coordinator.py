@@ -171,6 +171,8 @@ class OwletRuntimeData:
     native_acquire_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     native_acquire_error: str | None = None
     auto_prepare_native: bool = True
+    native_keep_warm: bool = False
+    native_cloud_adapter: Any = None
     # Backfill (long-term statistics) state.
     backfill_enabled: bool = True
     backfill_seen: dict[tuple[str, str], tuple[float, float, float]] = field(

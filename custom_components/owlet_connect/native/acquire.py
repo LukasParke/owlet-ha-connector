@@ -559,6 +559,16 @@ async def async_prepare_runtime(
                 await manager.async_refresh_proprietary_state()
             await manager.async_prepare_and_probe_libraries()
             runtime.native_acquire_error = None
+            if (
+                getattr(runtime, "native_keep_warm", False)
+                and manager.stream_available
+            ):
+                # Connect the camera now and cache the current GOP in the
+                # loopback server, so the first viewer gets video immediately.
+                try:
+                    await manager.async_prewarm_stream()
+                except Exception as err:  # noqa: BLE001 - prewarm is best effort
+                    _LOGGER.debug("Native stream prewarm failed: %s", err)
         except NativeAcquireError as err:
             runtime.native_acquire_error = f"{err.code}: {err}"
             try:

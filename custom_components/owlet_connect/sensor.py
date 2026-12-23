@@ -1038,7 +1038,10 @@ async def async_setup_entry(
             if profile_id in native_known:
                 continue
             snap = manager.snapshot
-            if not snap.proprietary_files_present and snap.status == "not_prepared":
+            if not snap.proprietary_files_present and snap.status in (
+                "not_prepared",
+                "stopped",
+            ):
                 continue
             native_known.add(profile_id)
             new_entities.append(

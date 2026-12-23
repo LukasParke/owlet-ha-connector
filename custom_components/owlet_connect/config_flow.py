@@ -33,6 +33,8 @@ from .const import (
     CONF_LIVE_INTERVAL,
     CONF_LIVE_STREAM_URL,
     CONF_NATIVE_AUDIO,
+    CONF_NATIVE_IDLE_TIMEOUT,
+    CONF_NATIVE_KEEP_WARM,
     CONF_NATIVE_SENSORS,
     CONF_NATIVE_VIDEO,
     CONF_REGION,
@@ -47,13 +49,17 @@ from .const import (
     DEFAULT_LIVE_INTERVAL,
     DEFAULT_LIVE_STREAM_URL,
     DEFAULT_NATIVE_AUDIO,
+    DEFAULT_NATIVE_IDLE_TIMEOUT,
+    DEFAULT_NATIVE_KEEP_WARM,
     DEFAULT_NATIVE_SENSORS,
     DEFAULT_NATIVE_VIDEO,
     DOMAIN,
     ENVIRONMENTS,
     MAX_BRIDGE_INTERVAL,
+    MAX_NATIVE_IDLE_TIMEOUT,
     MAX_UPDATE_INTERVAL,
     MIN_BRIDGE_INTERVAL,
+    MIN_NATIVE_IDLE_TIMEOUT,
     MIN_UPDATE_INTERVAL,
     REGION_LABELS,
     REGION_PROD,
@@ -341,6 +347,18 @@ class OwletConnectOptionsFlow(OptionsFlow):
                                 DEFAULT_AUTO_PREPARE_NATIVE,
                             )
                         ),
+                        CONF_NATIVE_KEEP_WARM: bool(
+                            user_input.get(
+                                CONF_NATIVE_KEEP_WARM,
+                                DEFAULT_NATIVE_KEEP_WARM,
+                            )
+                        ),
+                        CONF_NATIVE_IDLE_TIMEOUT: int(
+                            user_input.get(
+                                CONF_NATIVE_IDLE_TIMEOUT,
+                                DEFAULT_NATIVE_IDLE_TIMEOUT,
+                            )
+                        ),
                         CONF_BRIDGE_URL: bridge_url,
                         CONF_LIVE_STREAM_URL: live_stream_url,
                         CONF_BRIDGE_INTERVAL: int(
@@ -380,6 +398,28 @@ class OwletConnectOptionsFlow(OptionsFlow):
                         _default(CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS)
                     ),
                 ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_NATIVE_KEEP_WARM,
+                    default=bool(
+                        _default(CONF_NATIVE_KEEP_WARM, DEFAULT_NATIVE_KEEP_WARM)
+                    ),
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_NATIVE_IDLE_TIMEOUT,
+                    default=_int_or(
+                        _default(
+                            CONF_NATIVE_IDLE_TIMEOUT,
+                            DEFAULT_NATIVE_IDLE_TIMEOUT,
+                        ),
+                        DEFAULT_NATIVE_IDLE_TIMEOUT,
+                    ),
+                ): vol.All(
+                    vol.Coerce(int),
+                    vol.Range(
+                        min=MIN_NATIVE_IDLE_TIMEOUT,
+                        max=MAX_NATIVE_IDLE_TIMEOUT,
+                    ),
+                ),
                 vol.Required(
                     CONF_AUTO_PREPARE_NATIVE,
                     default=bool(

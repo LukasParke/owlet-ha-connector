@@ -19,6 +19,8 @@ from .const import (
     CONF_ENABLE_CLIPS,
     CONF_LIVE_STREAM_URL,
     CONF_NATIVE_AUDIO,
+    CONF_NATIVE_IDLE_TIMEOUT,
+    CONF_NATIVE_KEEP_WARM,
     CONF_NATIVE_SENSORS,
     CONF_NATIVE_VIDEO,
     CONF_REGION,
@@ -29,6 +31,8 @@ from .const import (
     DEFAULT_LIVE_STREAM_URL,
     DEFAULT_BRIDGE_URL,
     DEFAULT_NATIVE_AUDIO,
+    DEFAULT_NATIVE_IDLE_TIMEOUT,
+    DEFAULT_NATIVE_KEEP_WARM,
     DEFAULT_NATIVE_SENSORS,
     DEFAULT_NATIVE_VIDEO,
 )
@@ -168,6 +172,7 @@ async def async_get_config_entry_diagnostics(
     native_diag: dict[str, Any] = {
         "enabled": bool(runtime.native_managers),
         "auto_prepare": runtime.auto_prepare_native,
+        "keep_warm": runtime.native_keep_warm,
         "architecture": normalized_machine(),
         "qemu_fallback_dir": EMULATED_RUNTIME_DIR
         if normalized_machine() == "x86_64"
@@ -311,6 +316,20 @@ async def async_get_config_entry_diagnostics(
                         CONF_AUTO_PREPARE_NATIVE, DEFAULT_AUTO_PREPARE_NATIVE
                     ),
                 )
+            ),
+            "native_keep_warm_effective": bool(
+                entry.options.get(
+                    CONF_NATIVE_KEEP_WARM,
+                    entry.data.get(
+                        CONF_NATIVE_KEEP_WARM, DEFAULT_NATIVE_KEEP_WARM
+                    ),
+                )
+            ),
+            "native_idle_timeout_effective": entry.options.get(
+                CONF_NATIVE_IDLE_TIMEOUT,
+                entry.data.get(
+                    CONF_NATIVE_IDLE_TIMEOUT, DEFAULT_NATIVE_IDLE_TIMEOUT
+                ),
             ),
         },
         "cloud": cloud_diag,

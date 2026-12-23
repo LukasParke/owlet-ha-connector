@@ -10,6 +10,7 @@ differ from the internal KMS DSN.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
@@ -35,6 +36,10 @@ _FIRESTORE_PROJECTS = {
 }
 _ANDROID_USER_AGENT = "Dream/3.36.0 (Home Assistant, Android compatible)"
 _REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=20)
+# Camera KMS credentials are camera-local auth material (not short-lived cloud
+# tokens), so cache them briefly in memory to skip an HTTPS round trip on every
+# stream/snapshot start.
+CREDENTIALS_CACHE_TTL = 600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,9 +87,24 @@ def _firestore_map_keys(fields: object, name: str) -> tuple[str, ...]:
 class NativeCloudAdapter:
     """Camera-credential provider consumed by ``OwletRuntimeManager``."""
 
-    def __init__(self, client: OwletApiClient, session: aiohttp.ClientSession) -> None:
+    def __init__(
+        self,
+        client: OwletApiClient,
+        session: aiohttp.ClientSession,
+        *,
+        cache_ttl: float = CREDENTIALS_CACHE_TTL,
+    ) -> None:
         self._client = client
         self._session = session
+        self._cache_ttl = cache_ttl
+        self._cache: dict[str, tuple[float, NativeCameraCredentials]] = {}
+
+    def invalidate(self, identifier: str | None = None) -> None:
+        """Forget cached camera credentials (all, or one identifier)."""
+        if identifier is None:
+            self._cache.clear()
+        else:
+            self._cache.pop(identifier.strip(), None)
 
     @property
     def _environment(self):
@@ -224,8 +244,13 @@ class NativeCloudAdapter:
         self, identifier: str
     ) -> NativeCameraCredentials:
         """Return KMS credentials for a camera DSN (with discovery fallback)."""
+        cache_key = identifier.strip()
+        now = time.monotonic()
+        cached = self._cache.get(cache_key)
+        if cached is not None and cached[0] - now > 0:
+            return cached[1]
         token = await self._async_token()
-        kms_dsn = identifier.strip()
+        kms_dsn = cache_key
         try:
             payload = await self._async_get_kms_payload(kms_dsn, token)
         except OwletCameraNotFoundError as direct_error:
@@ -249,6 +274,9 @@ class NativeCloudAdapter:
                 "Camera metadata response was incomplete",
                 reason="incomplete_kms_response",
             )
-        return NativeCameraCredentials(
+        credentials = NativeCameraCredentials(
             uid=uid, auth_key=auth_key, av_password=av_password
         )
+        if self._cache_ttl > 0:
+            self._cache[cache_key] = (now + self._cache_ttl, credentials)
+        return credentials
