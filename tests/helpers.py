@@ -14,7 +14,6 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 from .conftest import (
     ACCOUNT,
     AYLA_DEVICES,
-    AYLA_PROPERTIES,
     AYLA_TOKEN,
     CLIPS,
     DEVICES,

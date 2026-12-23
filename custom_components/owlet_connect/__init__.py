@@ -32,6 +32,7 @@ from .api import (
     OwletApiError,
     OwletAuthError,
 )
+from .audio import async_register_audio_view
 from .aws import OwletAwsClient
 from .ayla import OwletAylaClient
 from .bridge import OwletBridgeCoordinator, normalize_bridge_url
@@ -59,7 +60,6 @@ from .const import (
     DEFAULT_NATIVE_KEEP_WARM,
     DEFAULT_NATIVE_SENSORS,
     DEFAULT_NATIVE_VIDEO,
-    DOMAIN,
     ENVIRONMENTS,
     MAX_NATIVE_IDLE_TIMEOUT,
     MIN_NATIVE_IDLE_TIMEOUT,
@@ -73,7 +73,6 @@ from .entity import account_device_info
 from .native.acquire import async_prepare_runtime as async_prepare_native_runtime
 from .native.cloud import NativeCloudAdapter
 from .native.manager import OwletRuntimeManager
-from .audio import async_register_audio_view
 from .statistics_backfill import async_backfill_runtime
 
 _LOGGER = logging.getLogger(__name__)

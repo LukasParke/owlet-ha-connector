@@ -1,0 +1,50 @@
+# Changelog
+
+## [0.7.0]
+- Codebase cleanup release (no behaviour change intended):
+  - Moved all declarative sensor specs/metadata into `sensor_specs.py` with contract tests (`tests/test_specs.py`) tying specs, extraction output and backfill keys together.
+  - Removed dead native runtime code (unused FFprobe stream probe, frame probe, authentication/restart/upload helpers) and the unused morning-report API method; documented vendored runtime adaptations in `native/README.md`.
+  - Shared entity-registry cleanup helper (`entity_cleanup.py`) used by sensor/binary-sensor registry reconciliation.
+  - Split README documentation into focused pages under `docs/` and added `CHANGELOG.md`.
+  - CI now runs HA 2026.10/Python 3.14 and HA 2025.1/Python 3.12 stacks plus Ruff lint; `pyproject.toml` configures Ruff.
+  - Updated options/setup text for automatic runtime preparation and audio defaults.
+
+## [0.6.1]
+- Camera alerts are now `off`/`on` binary sensors (`Cry detected`, `Sound detected`, `Motion detected`, `Room comfort alert`) with auto-clear holds instead of event entities that showed `unknown` until first trigger. Legacy `event.*` alert entities are removed on upgrade.
+- Events feed retries simpler filters (`full` → `core` sound/motion → `time` → unfiltered) and remembers the working mode; account-level events resolve profiles via service or single-camera fallback.
+- Cry-report events are merged into crying alerts; diagnostics report filter mode, event types, matched counts and report events.
+
+## [0.6.0]
+- Native camera audio (AAC-LC 8 kHz mono) enabled by default and muxed into the live MPEG-TS stream; v1 entries migrate to audio-on; `audio_status` exposed.
+- Loopback audio-only `/owlet-cam.aac` endpoint, authenticated HA proxy URL (signed `audio_stream_url` camera attribute) and media source (`media-source://owlet_connect/<entry_id>/<profile_id>`).
+- Camera alert binary sensors and `owlet_connect_alert` bus event fed by events feed, clips and cry reports.
+- New options: audio on/off, alert poll interval.
+
+## [0.5.2]
+- Insights request window matches the Dream app (`today - 7 … today + 1`), fixing stale cloud “today” data.
+- Cry event count derived from `cryEvents` list when `totalCryEvents` is missing/zero; in-progress reports ignored unless they carry events.
+- Cloud environment sensors labelled `(today avg)` with `date` attribute; primary `min`/`max` attributes fixed.
+
+## [0.5.1]
+- Data-only cloud entities: groups are only created when Owlet returns real data; placeholders and empty clip lists no longer create `unknown`/zero sensors.
+- Stale cloud sensor/binary registry entries removed automatically on reload; last finalized cry/sleep metrics carried across polls.
+- Labels distinguish `(today avg)` cloud data, `(live)` native stream data and `(bridge)` data; native sensors expose `source`/`updated`.
+- Cry event durations renamed `duration_seconds`; quiet time in minutes enabled by default; `room_temperature_unit` attribute.
+
+## [0.5.0]
+- Native Home Assistant entity model: proper units/device classes/state classes, display precision, enum sensors (sleep state, body position), diagnostic categorisation, consistent icons and camera model.
+- Bluetooth RSSI as `signal_strength` dBm; age in native weeks; cry quiet time as `duration` minutes.
+
+## [0.4.2]
+- Faster live view: keep-warm pre-warm defaults, cached KMS credentials, fast stills from the warm loopback stream.
+
+## [0.4.1]
+- Automatic native runtime acquisition and private on-disk cache (APKPure Dream bundle hash-gated, Debian `qemu-user` for x86_64) plus diagnostic `Prepare native runtime` button.
+
+## [0.4.0]
+- Embedded native TUTK live streaming runtime, loopback MPEG-TS source, bridge live sensors/RTSP, explicit live stream URL, statistics backfill, 5-minute default cloud poll, clip fallback throttling.
+
+## [0.3.x]
+- 0.3.1: `temperatureUnit` enum fix.
+- 0.3.2: required `Accept-Language` header and empty-clip diagnostics.
+- 0.3.3: sleep debug outcomes.

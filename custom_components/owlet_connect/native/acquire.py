@@ -31,7 +31,6 @@ import os
 import platform
 import re
 import shutil
-import stat
 import tarfile
 import tempfile
 from pathlib import Path

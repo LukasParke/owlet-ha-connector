@@ -33,6 +33,7 @@ from .coordinator import (
     OwletRuntimeData,
 )
 from .entity import profile_device_info, sock_device_info
+from .entity_cleanup import async_remove_registry_entries
 from .extract import ALARM_BITS
 
 
@@ -430,18 +431,14 @@ async def async_setup_entry(
 
     def _cleanup_legacy_alert_events() -> None:
         """Remove v0.6.0 event-domain alert entities (now binary sensors)."""
-        registry = er.async_get(hass)
         prefix = f"{runtime.entry_id}_profile_"
-        for reg_entry in list(
-            er.async_entries_for_config_entry(registry, entry.entry_id)
-        ):
-            if not reg_entry.entity_id.startswith("event."):
-                continue
-            uid = reg_entry.unique_id
-            if not uid.startswith(prefix) or "_alert_" not in uid:
-                continue
-            registry.async_remove(reg_entry.entity_id)
-            hass.states.async_remove(reg_entry.entity_id)
+        async_remove_registry_entries(
+            hass,
+            entry.entry_id,
+            predicate=lambda reg_entry: reg_entry.unique_id.startswith(prefix)
+            and "_alert_" in reg_entry.unique_id,
+            domains=("event",),
+        )
 
     known_dsns: set[str] = set()
 
@@ -463,23 +460,20 @@ async def async_setup_entry(
         data = runtime.cloud.data
         if data is None:
             return
-        registry = er.async_get(hass)
         prefix = f"{runtime.entry_id}_profile_"
         suffix = "_sleep_in_progress"
-        for reg_entry in list(
-            er.async_entries_for_config_entry(registry, entry.entry_id)
-        ):
-            if not reg_entry.entity_id.startswith("binary_sensor."):
-                continue
+
+        def _is_stale(reg_entry: er.RegistryEntry) -> bool:
             uid = reg_entry.unique_id
             if not uid.startswith(prefix) or not uid.endswith(suffix):
-                continue
+                return False
             profile_id = uid[len(prefix) : -len(suffix)]
             profile = data.profile_data.get(profile_id)
-            if profile is not None and "sessions" in profile.groups:
-                continue
-            registry.async_remove(reg_entry.entity_id)
-            hass.states.async_remove(reg_entry.entity_id)
+            return profile is None or "sessions" not in profile.groups
+
+        async_remove_registry_entries(
+            hass, entry.entry_id, predicate=_is_stale, domains=("binary_sensor",)
+        )
 
     # Add profile entities first so their devices exist before sock devices
     # reference them via via_device.

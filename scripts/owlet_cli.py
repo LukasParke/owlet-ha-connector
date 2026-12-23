@@ -30,7 +30,7 @@ import os
 import pathlib
 import sys
 import types
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from typing import Any
 
 

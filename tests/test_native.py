@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import hashlib
+import io
+import tarfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -229,12 +234,6 @@ def test_store_uploaded_path_private_storage(tmp_path):
 # ---------------------------------------------------------------------------
 # Automatic runtime acquisition + caching
 # ---------------------------------------------------------------------------
-import asyncio
-import base64
-import hashlib
-import io
-import tarfile
-from types import SimpleNamespace as _NS
 
 
 def _apkpure_body(filename: str) -> tuple[bytes, str]:

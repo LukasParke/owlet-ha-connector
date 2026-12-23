@@ -12,29 +12,15 @@ import secrets
 import shutil
 import stat
 import tempfile
-import time
-from collections.abc import AsyncIterable, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
 
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-from homeassistant.core import CoreState, Event, HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import (
-    DEFAULT_ENABLE_AUDIO,
-    DEFAULT_EXPERIMENTAL_LOCAL_SENSORS,
-    EXPECTED_HELPER_VERSION,
-)
-from .exceptions import (
-    OwletAuthenticationError,
-    OwletCameraNotFoundError,
-    OwletCamError,
-    OwletConnectionError,
-    OwletRateLimitError,
-)
 from .apk import (
     ANDROID_ABI_BY_MACHINE,
     REQUIRED_LIBRARIES,
@@ -46,29 +32,29 @@ from .apk import (
     extract_owlet_application,
     missing_split_code,
 )
+from .const import (
+    DEFAULT_ENABLE_AUDIO,
+    DEFAULT_EXPERIMENTAL_LOCAL_SENSORS,
+    EXPECTED_HELPER_VERSION,
+)
 from .elf import EM_AARCH64, EM_X86_64, ElfInspectionError, inspect_elf
-from .media_probe import (
-    MediaProbeError,
-    MediaProbeResult,
-    ffprobe_binary,
-    ffprobe_failure_code,
-    media_probe_error_code,
-    parse_media_probe_output,
-    safe_media_probe_observation,
+from .exceptions import (
+    OwletAuthenticationError,
+    OwletCameraNotFoundError,
+    OwletCamError,
+    OwletConnectionError,
+    OwletRateLimitError,
 )
 from .process import OwletHelperProcessError, OwletHelperProcessRunner
 from .protocol import (
     MAX_SNAPSHOT_CAPTURE,
-    FrameProbeResult,
     LibraryProbeResult,
     OwletHelperProtocolError,
     OwletHelperReportedError,
-    parse_frame_probe_output,
     parse_library_probe_output,
     parse_snapshot_capture_output,
 )
 from .stream import H264LoopbackServer
-from .upload import StoredUpload, async_store_upload
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,12 +70,8 @@ _VALIDATION_MARKER: Final = "native-validation-consent.json"
 _VALIDATION_MARKER_CONTENT: Final = (
     b'{"prior_explicit_runtime_validation":true,"schema_version":1}\n'
 )
-_FRAME_PROBE_TIMEOUT: Final = 75.0
 _LIBRARY_PROBE_TIMEOUT: Final = 30.0
 _SNAPSHOT_CAPTURE_TIMEOUT: Final = 30.0
-_STREAM_PROBE_SECONDS: Final = 8.0
-_STREAM_PROBE_TIMEOUT: Final = 20.0
-_STREAM_PROBE_TERMINATE_TIMEOUT: Final = 2.0
 _MAX_RECONNECT_BACKOFF: Final = 300.0
 _STREAM_REPAIR_THRESHOLD: Final = 5
 _PROCESS_SESSION: Final = secrets.token_hex(8)
@@ -137,7 +119,6 @@ _REQUIRED_SYMBOLS: Final = {
         {"P2PTunnelAgentInitialize", "P2PTunnelAgentDeInitialize"}
     ),
 }
-
 
 class OwletRuntimeError(RuntimeError):
     """A redacted embedded-runtime failure with an actionable code."""
@@ -200,14 +181,9 @@ class RuntimeSnapshot:
     detected_apk_version: str | None = None
     libraries_compatible: bool | None = None
     last_error_code: str | None = None
-    last_frame_probe_at: datetime | None = None
-    last_frame_probe: FrameProbeResult | None = None
     last_snapshot_at: datetime | None = None
     last_snapshot_width: int | None = None
     last_snapshot_height: int | None = None
-    last_stream_probe_at: datetime | None = None
-    last_stream_probe: MediaProbeResult | None = None
-    last_stream_probe_observation: dict[str, Any] | None = None
     stream_status: str = "idle"
     stream_healthy: bool = False
     stream_active: bool = False
@@ -240,7 +216,6 @@ class RuntimeSnapshot:
     last_application_upload_size: int | None = None
     proprietary_files_present: bool = False
 
-
 class OwletRuntimeManager:
     """Keep native execution isolated and owned by one config entry."""
 
@@ -267,7 +242,6 @@ class OwletRuntimeManager:
         self._runner = runner or OwletHelperProcessRunner()
         self._lock = asyncio.Lock()
         self._stream_lock = asyncio.Lock()
-        self._media_probe_lock = asyncio.Lock()
         self._listeners: set[Callable[[], None]] = set()
         self._prepared: PreparedRuntime | None = None
         self._sdk_key: bytearray | None = None
@@ -285,8 +259,6 @@ class OwletRuntimeManager:
         self._stream_requested = False
         self._stream_task: asyncio.Task[None] | None = None
         self._idle_disconnect_task: asyncio.Task[None] | None = None
-        self._restore_task: asyncio.Task[None] | None = None
-        self._media_probe_process: asyncio.subprocess.Process | None = None
         self._stream_server = H264LoopbackServer(
             on_first_client=self._async_stream_client_connected,
             on_last_client=self._async_stream_client_disconnected,
@@ -375,71 +347,6 @@ class OwletRuntimeManager:
         elif self.snapshot.status == "not_prepared":
             self.snapshot.last_error_code = "missing_apk"
         self._notify_listeners()
-
-    async def async_store_application_upload(
-        self,
-        content: AsyncIterable[bytes],
-        *,
-        suffix: str,
-        content_length: int | None,
-    ) -> StoredUpload:
-        """Store one authenticated upload without buffering it in memory."""
-        async with self._lock:
-            self._raise_if_stopped()
-            stored = await async_store_upload(
-                self._hass,
-                self._root / "uploads",
-                content,
-                suffix=suffix,
-                content_length=content_length,
-            )
-            self.snapshot.application_status = "uploaded"
-            self.snapshot.last_application_upload_at = datetime.now(UTC)
-            self.snapshot.last_application_upload_size = stored.size
-            self.snapshot.proprietary_files_present = True
-            self.snapshot.last_error_code = None
-            self._notify_listeners()
-            return stored
-
-    async def async_delete_proprietary_files(self) -> None:
-        """Stop native work and delete every user-supplied proprietary file."""
-        await self.async_stop_stream()
-        async with self._lock:
-            self._raise_if_stopped()
-            self._replace_sdk_key(None)
-            self._prepared = None
-            await self._hass.async_add_executor_job(
-                _delete_proprietary_files, self._root
-            )
-            self.snapshot.application_status = "deleted"
-            self.snapshot.proprietary_files_present = False
-            self.snapshot.libraries_compatible = None
-            self.snapshot.helper_version = None
-            self.snapshot.detected_apk_version = None
-            self.snapshot.last_error_code = "missing_apk"
-            self._set_status("not_prepared")
-
-    async def async_run_authentication_test(self) -> None:
-        """Refresh camera credentials and retain only a safe success state."""
-        try:
-            credentials = await self._client.async_get_camera_credentials(
-                self._camera_identifier
-            )
-            del credentials
-            self.snapshot.last_error_code = None
-            self._notify_listeners()
-        except OwletCamError as err:
-            code = _cloud_error_code(err)
-            self.snapshot.last_error_code = code
-            self._notify_listeners()
-            raise OwletRuntimeError(code, "Owlet authentication test failed") from err
-
-    async def async_restart_stream(self) -> None:
-        """Restart the producer when a local consumer is still connected."""
-        had_consumers = self._stream_server.client_count > 0
-        await self.async_stop_stream()
-        if had_consumers or self._keep_warm:
-            await self._async_stream_client_connected()
 
     async def async_prepare_and_probe_libraries(self) -> LibraryProbeResult:
         """Extract, inspect, verify, then dlopen without contacting a camera."""
@@ -573,71 +480,6 @@ class OwletRuntimeManager:
                 "runtime_download_failed",
                 "The helper runtime release could not be installed",
             ) from err
-
-    async def async_run_frame_probe(self) -> FrameProbeResult:
-        """Fetch fresh credentials and receive a bounded set of real frames."""
-        async with self._lock:
-            self._raise_if_stopped()
-            if self._prepared is None or self._sdk_key is None:
-                raise OwletRuntimeError(
-                    "runtime_not_ready", "Run the runtime probe first"
-                )
-            if self._stream_requested:
-                raise OwletRuntimeError(
-                    "stream_active", "Stop the live stream before running a probe"
-                )
-            self._set_status("frame_probe_running")
-            try:
-                credentials = await self._client.async_get_camera_credentials(
-                    self._camera_identifier
-                )
-                payload = _secret_json_payload(
-                    sdk_key=self._sdk_key,
-                    uid=credentials.uid,
-                    auth_key=credentials.auth_key,
-                    av_password=credentials.av_password,
-                )
-                del credentials
-                command, environment = self._helper_invocation(
-                    self._prepared, "frame_probe"
-                )
-                result = await self._runner.async_run(
-                    command,
-                    stdin=payload,
-                    timeout_seconds=_FRAME_PROBE_TIMEOUT,
-                    cwd=self._prepared.manifest.root,
-                    environment=environment,
-                )
-                probe = parse_frame_probe_output(result.stdout)
-                if result.returncode != 0:
-                    raise OwletRuntimeError(
-                        "frame_probe_failed", "The camera frame probe failed"
-                    )
-                self._raise_if_stopped()
-                self.snapshot.last_frame_probe = probe
-                self.snapshot.last_frame_probe_at = datetime.now(UTC)
-                self.snapshot.last_error_code = None
-                self._set_status("ready")
-                return probe
-            except OwletHelperReportedError as err:
-                self._raise_if_stopped()
-                self._record_error(f"native_{err.stage}_{err.native_code}")
-                raise OwletRuntimeError(
-                    "frame_probe_failed", "The camera frame probe failed"
-                ) from err
-            except (OwletHelperProcessError, OwletHelperProtocolError) as err:
-                self._raise_if_stopped()
-                self._record_error("frame_probe_failed")
-                raise OwletRuntimeError(
-                    "frame_probe_failed", "The camera frame probe failed"
-                ) from err
-            except OwletCamError as err:
-                self._raise_if_stopped()
-                code = _cloud_error_code(err)
-                self._record_error(code)
-                raise OwletRuntimeError(
-                    code, "Camera connection credentials could not be refreshed"
-                ) from err
 
     async def async_capture_snapshot(
         self, decoder: Callable[[Path], Awaitable[bytes | None]]
@@ -779,146 +621,6 @@ class OwletRuntimeManager:
         source = await self.async_get_stream_source()
         await self._async_stream_client_connected()
         return source
-
-    async def async_run_stream_probe(self) -> MediaProbeResult:
-        """Inspect bounded real media from inside Home Assistant Core."""
-        async with self._media_probe_lock:
-            self._raise_if_stopped()
-            if not self.stream_available:
-                raise OwletRuntimeError(
-                    "stream_runtime_missing", "The live stream helper is unavailable"
-                )
-            had_consumers = self._stream_server.client_count > 0
-            source = await self.async_get_stream_source()
-            started = time.monotonic()
-            frames_before = self.snapshot.stream_frames
-            bytes_before = self.snapshot.stream_bytes
-            self._set_status("stream_probe_running")
-            process: asyncio.subprocess.Process | None = None
-            failure_code = "stream_probe_failed"
-            try:
-                # Imported lazily: Home Assistant's ffmpeg component needs the
-                # optional haffmpeg package, which is not required for normal
-                # native streaming or snapshots.
-                from homeassistant.components.ffmpeg import get_ffmpeg_manager
-
-                binary = ffprobe_binary(get_ffmpeg_manager(self._hass).binary)
-                process = await asyncio.create_subprocess_exec(
-                    binary,
-                    "-v",
-                    "error",
-                    "-rw_timeout",
-                    str(int(_STREAM_PROBE_TIMEOUT * 1_000_000)),
-                    "-count_frames",
-                    "-read_intervals",
-                    f"%+{_STREAM_PROBE_SECONDS:g}",
-                    "-show_entries",
-                    (
-                        "stream=codec_type,codec_name,profile,level,width,height,"
-                        "avg_frame_rate,nb_read_frames,sample_rate,channels:"
-                        "format=format_name"
-                    ),
-                    "-of",
-                    "json",
-                    source,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                self._media_probe_process = process
-                try:
-                    async with asyncio.timeout(_STREAM_PROBE_TIMEOUT):
-                        stdout, _stderr = await process.communicate()
-                except TimeoutError:
-                    await self._async_stop_media_probe()
-                    raise
-                elapsed = max(time.monotonic() - started, 0.001)
-                if process.returncode != 0:
-                    failure_code = ffprobe_failure_code(_stderr)
-                    raise MediaProbeError("FFprobe could not inspect the live stream")
-                self.snapshot.last_stream_probe_observation = (
-                    safe_media_probe_observation(stdout)
-                )
-                probe = parse_media_probe_output(
-                    stdout,
-                    observed_frames=self.snapshot.stream_frames - frames_before,
-                    observed_bytes=self.snapshot.stream_bytes - bytes_before,
-                    observed_seconds=elapsed,
-                    expect_audio=self._audio_enabled,
-                )
-                self._raise_if_stopped()
-                self.snapshot.last_stream_probe = probe
-                self.snapshot.last_stream_probe_at = datetime.now(UTC)
-                self.snapshot.last_error_code = None
-                self._set_status("ready")
-                return probe
-            except MediaProbeError as err:
-                self._raise_if_stopped()
-                if failure_code == "stream_probe_failed":
-                    failure_code = media_probe_error_code(err)
-                self._record_error(failure_code)
-                raise OwletRuntimeError(
-                    failure_code, "The Core-local stream probe failed"
-                ) from err
-            except (OSError, TimeoutError, ValueError) as err:
-                self._raise_if_stopped()
-                self._record_error(failure_code)
-                raise OwletRuntimeError(
-                    failure_code, "The Core-local stream probe failed"
-                ) from err
-            finally:
-                if self._media_probe_process is process:
-                    self._media_probe_process = None
-                if not had_consumers:
-                    await asyncio.sleep(0)
-                    if self._stream_server.client_count == 0:
-                        await self.async_stop_stream()
-
-    def async_schedule_previous_validation_restore(self) -> None:
-        """Restore a runtime only after an earlier explicit probe consented."""
-        if self._restore_task is not None or self._shutdown:
-            return
-        self._restore_task = self._hass.async_create_background_task(
-            self._async_restore_previous_validation(),
-            "Owlet Cam validated runtime restore",
-        )
-
-    async def _async_restore_previous_validation(self) -> None:
-        try:
-            marker = self._root / "state" / _VALIDATION_MARKER
-            previously_validated = await self._hass.async_add_executor_job(
-                _has_validation_marker, marker
-            )
-            if not previously_validated or self._shutdown:
-                return
-            await self._async_wait_until_home_assistant_started()
-            await self.async_prepare_and_probe_libraries()
-        except OwletRuntimeError:
-            # The manager has already retained a redacted, entity-safe error.
-            return
-        finally:
-            if self._restore_task is asyncio.current_task():
-                self._restore_task = None
-
-    async def _async_wait_until_home_assistant_started(self) -> None:
-        """Avoid competing with Core startup for constrained Yellow resources."""
-        if self._hass.state is CoreState.running:
-            return
-        started = asyncio.Event()
-
-        @callback
-        def async_mark_started(_event: Event[Any]) -> None:
-            started.set()
-
-        remove_listener = self._hass.bus.async_listen_once(
-            EVENT_HOMEASSISTANT_STARTED, async_mark_started
-        )
-        try:
-            if self._hass.state is not CoreState.running:
-                await started.wait()
-        finally:
-            if not started.is_set():
-                remove_listener()
 
     async def async_stop_stream(self) -> None:
         """Stop the one native producer while leaving snapshots usable."""
@@ -1211,28 +913,10 @@ class OwletRuntimeManager:
             task.cancel()
         self._idle_disconnect_task = None
 
-    async def _async_stop_media_probe(self) -> None:
-        """Terminate one bounded FFprobe process owned by this entry."""
-        process = self._media_probe_process
-        if process is None or process.returncode is not None:
-            return
-        process.terminate()
-        try:
-            async with asyncio.timeout(_STREAM_PROBE_TERMINATE_TIMEOUT):
-                await process.wait()
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-
     async def async_shutdown(self) -> None:
         """Stop children, scrub SDK material, and release runtime state."""
         self._shutdown = True
-        await self._async_stop_media_probe()
         await self.async_stop_stream()
-        restore_task = self._restore_task
-        if restore_task is not None and restore_task is not asyncio.current_task():
-            restore_task.cancel()
-            await asyncio.gather(restore_task, return_exceptions=True)
         await self._stream_server.async_stop()
         self._replace_sdk_key(None)
         self._prepared = None
@@ -1245,7 +929,6 @@ class OwletRuntimeManager:
 
     def diagnostics(self) -> dict[str, Any]:
         """Return safe cached facts without filesystem or network I/O."""
-        probe = self.snapshot.last_frame_probe
         process_diagnostics = self._runner.diagnostics()
         if not isinstance(process_diagnostics, dict):
             process_diagnostics = {
@@ -1281,12 +964,6 @@ class OwletRuntimeManager:
                 "proprietary_files_present": self.snapshot.proprietary_files_present,
                 "retain_uploaded_archive": self._retain_application,
             },
-            "last_frame_probe_at": (
-                self.snapshot.last_frame_probe_at.isoformat()
-                if self.snapshot.last_frame_probe_at is not None
-                else None
-            ),
-            "last_frame_probe": asdict(probe) if probe is not None else None,
             "last_snapshot_at": (
                 self.snapshot.last_snapshot_at.isoformat()
                 if self.snapshot.last_snapshot_at is not None
@@ -1297,19 +974,6 @@ class OwletRuntimeManager:
                 if self.snapshot.last_snapshot_width is not None
                 and self.snapshot.last_snapshot_height is not None
                 else None
-            ),
-            "last_stream_probe_at": (
-                self.snapshot.last_stream_probe_at.isoformat()
-                if self.snapshot.last_stream_probe_at is not None
-                else None
-            ),
-            "last_stream_probe": (
-                asdict(self.snapshot.last_stream_probe)
-                if self.snapshot.last_stream_probe is not None
-                else None
-            ),
-            "last_stream_probe_observation": (
-                self.snapshot.last_stream_probe_observation
             ),
             "stream": {
                 "status": self.snapshot.stream_status,
@@ -1767,20 +1431,6 @@ def _delete_uploaded_archives(directory: Path) -> None:
             path.unlink()
 
 
-def _delete_proprietary_files(root: Path) -> None:
-    """Remove only integration-owned proprietary directories and state."""
-    _prepare_directories(root)
-    _delete_uploaded_archives(root / "uploads")
-    for name in ("extracted", "tmp"):
-        directory = root / name
-        if directory.is_symlink():
-            directory.unlink()
-        elif directory.is_dir():
-            shutil.rmtree(directory)
-        directory.mkdir(mode=0o700)
-    (root / "state" / _VALIDATION_MARKER).unlink(missing_ok=True)
-
-
 def _proprietary_files_present(root: Path) -> bool:
     _prepare_directories(root)
     uploads = any(
@@ -1794,22 +1444,6 @@ def _proprietary_files_present(root: Path) -> bool:
         for path in (root / "extracted").iterdir()
     )
     return uploads or extracted
-
-
-def _has_validation_marker(path: Path) -> bool:
-    """Return whether an exact private marker records prior explicit consent."""
-    try:
-        metadata = path.lstat()
-        if (
-            path.is_symlink()
-            or not stat.S_ISREG(metadata.st_mode)
-            or stat.S_IMODE(metadata.st_mode) & 0o077
-            or metadata.st_size != len(_VALIDATION_MARKER_CONTENT)
-        ):
-            return False
-        return path.read_bytes() == _VALIDATION_MARKER_CONTENT
-    except OSError:
-        return False
 
 
 def _write_validation_marker(path: Path) -> None:

@@ -8,14 +8,13 @@ Care or ThroughTek. It includes or uses the following third-party work:
 The native live-streaming runtime in `custom_components/owlet_connect/native/`
 is adapted from **ha-owlet-cam v0.9.4** by Tomas Ohlson and contributors
 (https://github.com/ohlsont/ha-owlet-cam), used under the MIT License.
-Adapted files:
+Adapted files (see `custom_components/owlet_connect/native/README.md` for local adaptations):
 
 - `native/apk.py`
 - `native/downloader.py`
 - `native/elf.py`
 - `native/exceptions.py`
 - `native/manager.py`
-- `native/media_probe.py`
 - `native/process.py`
 - `native/protocol.py`
 - `native/stream.py`

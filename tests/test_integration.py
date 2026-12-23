@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
-
-import pytest
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from homeassistant import config_entries
 from homeassistant.components.camera import CameraEntityFeature
 from homeassistant.const import CONF_PASSWORD, UnitOfTemperature
@@ -59,12 +58,11 @@ from .conftest import (
 from .helpers import (
     ACCOUNT_CLIPS_URL,
     ACCOUNT_URL,
+    AYLA_ACTIVATE_RE,
+    AYLA_DEVICES_URL,
     BRIDGE_CAMERAS_URL,
     BRIDGE_JPEG,
     BRIDGE_URL,
-    BRIDGE_VITALS_URL,
-    AYLA_ACTIVATE_RE,
-    AYLA_DEVICES_URL,
     CLIPS_RE,
     DEVICES_URL,
     EVENTS_RE,
@@ -75,19 +73,19 @@ from .helpers import (
     KVS_ENDPOINT_URL,
     KVS_HLS_URL,
     MINI_URL,
-    PROFILES_URL,
     PROD,
+    PROFILES_URL,
     SERVICES_URL,
     SLEEP_SESSIONS_RE,
     SLEEP_WINDOW_URL,
     STS_URL,
     TOKEN_SIGN_IN_URL,
     make_test_mp4,
-    register_aws as _register_aws,
-    register_ayla as _register_ayla,
-    register_cloud as _register_cloud,
     sequence,
 )
+from .helpers import register_aws as _register_aws
+from .helpers import register_ayla as _register_ayla
+from .helpers import register_cloud as _register_cloud
 
 ADS = "https://ads-field-1a2039d9.aylanetworks.com"
 
@@ -1137,7 +1135,7 @@ async def test_insights_sends_enum_temperature_unit_and_retries_reduced(
     assert first_query["cryReports"] == "true"
     assert "morningReportStartDate" in first_query
     # Matches the Dream app's Insights window: today - 7 .. today + 1.
-    from datetime import date as _date, timedelta as _timedelta
+    from datetime import timedelta as _timedelta
     today = dt_util.now().date()
     assert first_query["morningReportStartDate"] == (today - _timedelta(days=7)).isoformat()
     assert first_query["morningReportEndDate"] == (today + _timedelta(days=1)).isoformat()

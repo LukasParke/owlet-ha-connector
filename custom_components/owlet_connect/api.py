@@ -542,14 +542,3 @@ class OwletApiClient:
         )
         return [item for item in _as_list(payload, "events") if isinstance(item, dict)]
 
-    async def async_get_morning_report(
-        self, profile_id: str, day: date
-    ) -> dict[str, Any] | None:
-        """GET v1/llm/feature/morningreport/accounts/{accountId}/profiles/{profileId}."""
-        payload = await self._request(
-            "GET",
-            f"v1/llm/feature/morningreport/accounts/{self.uid}/profiles/{profile_id}",
-            params={"day": day.isoformat()},
-            expect_404=None,
-        )
-        return payload if isinstance(payload, dict) else None

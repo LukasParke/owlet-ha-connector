@@ -54,13 +54,13 @@ from .extract import (
     extract_cloud_profile,
     live_metrics,
     parse_clips,
-    profile_id as _profile_id,
-    profile_name as _profile_name,
-    profile_type as _profile_type,
-    resource_id as _resource_id,
     vitals_from_properties,
     vitals_updated_at,
 )
+from .extract import profile_id as _profile_id
+from .extract import profile_name as _profile_name
+from .extract import profile_type as _profile_type
+from .extract import resource_id as _resource_id
 
 if TYPE_CHECKING:
     from .bridge import OwletBridgeCoordinator

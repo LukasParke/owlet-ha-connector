@@ -29,9 +29,9 @@ from .const import (
     DEFAULT_AUTO_PREPARE_NATIVE,
     DEFAULT_BACKFILL,
     DEFAULT_BRIDGE_INTERVAL,
+    DEFAULT_BRIDGE_URL,
     DEFAULT_CLOUD_INTERVAL,
     DEFAULT_LIVE_STREAM_URL,
-    DEFAULT_BRIDGE_URL,
     DEFAULT_NATIVE_AUDIO,
     DEFAULT_NATIVE_IDLE_TIMEOUT,
     DEFAULT_NATIVE_KEEP_WARM,
@@ -165,7 +165,11 @@ async def async_get_config_entry_diagnostics(
                 }
             )
 
-    from .native.acquire import EMULATED_RUNTIME_DIR, normalized_machine, qemu_cache_path
+    from .native.acquire import (
+        EMULATED_RUNTIME_DIR,
+        normalized_machine,
+        qemu_cache_path,
+    )
 
     qemu_cached: bool | None = None
     if runtime.native_root is not None:

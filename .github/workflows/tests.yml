@@ -7,13 +7,39 @@ on:
 
 jobs:
   pytest:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: HA 2026.10 / Python 3.14
+            python-version: "3.14"
+            requirements: requirements-dev.txt
+          - name: HA 2025.1 / Python 3.12
+            python-version: "3.12"
+            requirements: requirements-dev-legacy.txt
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: ${{ matrix.requirements }}
+      - name: Install test dependencies
+        run: pip install -r ${{ matrix.requirements }}
+      - name: Run tests
+        run: pytest -q
+
+  lint:
+    name: Ruff
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - name: Install test dependencies
-        run: pip install -r requirements-dev.txt
-      - name: Run tests
-        run: pytest -q
+      - name: Install Ruff
+        run: pip install ruff==0.17.8
+      - name: Lint
+        run: ruff check custom_components tests scripts
