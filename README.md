@@ -41,7 +41,7 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 
 | Source | Data |
 |---|---|
-| Owlet cloud (REST, default every 5 min; static account resources cached 30 min) | Sleep grade, total sleep, night wakings, longest stretch, deep/light/awake durations, 7-night sleep averages, sock wearing score, pulse-rate & oxygen weekly averages, **full room-environment data** (current, weekly min/max/average and history average for temperature, humidity and noise — each with its condition — plus the 7-day daily breakdown, trend, insight and 48-point hourly history), cry events list & cry report, predicted sleep window, last sleep session start/end/duration/type, "sleep in progress" |
+| Owlet cloud (REST, default every 5 min; static account resources cached 30 min) | Sleep grade, total sleep, night wakings, longest stretch, deep/light/awake durations, 7-night sleep averages, sock wearing score, pulse-rate & oxygen weekly averages, **full room-environment data** (today's daily average, weekly min/max/average and history average for temperature, humidity and noise — each with its condition — plus the 7-day daily breakdown, trend, insight and 48-point hourly history), cry events list & cry report, predicted sleep window, last sleep session start/end/duration/type, "sleep in progress" |
 | **Statistics backfill** (recorder) | Imports Owlet's hourly room-environment history, 7-day daily aggregates and past nightly sleep reports into Home Assistant long-term statistics, so history graphs are filled in immediately and new hourly points are added on every poll |
 | Camera clips (Owlet clip list + AWS Kinesis Video, with the cloud poll) | Latest recorded clip per camera as the **camera entity fallback** (HLS stream + still image decoded from the MP4), clip sensors (latest clip start/event, 7-day clip count), clip count/event/name/stream attributes, cry events with clip references |
 | **Native live video** (embedded TUTK runtime, default enabled) | **Live H.264 video in the camera entity** (loopback MPEG-TS source for HA stream, optional AAC audio), live JPEG snapshots, runtime status + probe diagnostics, and optional live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal; native Home Assistant device classes/units, Wi-Fi as diagnostic) emitted by the camera during the stream session |
@@ -516,14 +516,17 @@ decoder; the integration adds no extra Python requirements.
   (7-night average)`, `Oxygen (7-night average)`; disabled: `Pulse rate
   trend`, `Oxygen trend`, `Today's health summary`.
 * **Room environment** (only if the account has a camera summary with data) —
-  * `Room temperature (today)` (today's cloud average; native unit follows the
-    API's `temperatureUnit`, HA converts to your unit system), `Room humidity
-    (today)` (%), `Room noise (today)` (dB).
-    Attributes of each primary sensor: `condition`, `weekly_min`, `weekly_max`,
-    `weekly_average`, `weekly_average_condition`, `history_average`, `trend`,
-    `insight`, `daily` (list of the 7 days with `date`, `label`, `min`, `max`,
-    `avg`, `condition`) and `hourly` (up to 48 `{dateTime, value}` points from
-    `hourlyHistory`).
+  * `Room temperature (today avg)` (today's cloud **daily average**; native
+    unit follows the API's `temperatureUnit`, HA converts to your unit
+    system), `Room humidity (today avg)` (%), `Room noise (today avg)` (dB).
+    These are Owlet's cloud daily averages — not instantaneous readings; the
+    `(live)` sensors (or the `(bridge)` sensors) carry the real-time,
+    fine-grained values from the camera stream.
+    Attributes of each primary sensor: `condition`, `date` (the cloud day the
+    average belongs to), `min`, `max` (that day's range), `weekly_average`,
+    `weekly_average_condition`, `history_average`, `trend`, `insight`, `daily`
+    (list of the 7 days with `date`, `label`, `min`, `max`, `avg`, `condition`)
+    and `hourly` (up to 48 `{dateTime, value}` points from `hourlyHistory`).
   * `Room temperature / humidity / noise weekly minimum`,
     `… weekly maximum`, `… history average` — all values from the camera's
     environment insights, each with a `condition` attribute.
@@ -536,9 +539,13 @@ decoder; the integration adds no extra Python requirements.
   quality grade`, `Cry quiet time` (min); disabled: `Cry night quality`,
   `Cry insight title`, `Cry insight`. While Owlet reports the night as
   `IN_PROGRESS` the in-progress payload is ignored and the last finalized
-  report stays visible. Cry event durations are reported by Owlet in seconds
-  (the app formats them as `MM:SS`), hence the attribute name
-  `duration_seconds`.
+  report stays visible (unless the in-progress report already carries an event
+  list, in which case those events are shown). The event count is derived from
+  the `cryEvents` list as well as `totalCryEvents`, because Owlet can send
+  `totalCryEvents: 0` (or omit it) while `cryEvents` already contains the
+  night's crying episodes; a larger declared total is kept when the list is
+  truncated. Cry event durations are reported by Owlet in seconds (the app
+  formats them as `MM:SS`), hence the attribute name `duration_seconds`.
 * **Camera clips** (only if clips exist for the profile) — `Latest camera clip`
   (timestamp of the newest clip; attributes `end`, `event`, `name`, `stream`),
   `Latest camera clip event` (`motion`, `sound`, `crying`); disabled:
@@ -600,16 +607,21 @@ templates:
   `problem`, `running`) with consistent icons (`Awake`, alarms, base station).
 * **Camera**: brand `Owlet`, model `Owlet Camera`; clip and live-sensor
   attributes are filtered so empty/null values are not shown.
-* **Clear source labels**: cloud environment averages are `(today)` (hourly
-  cloud history), native live-stream sensors are `(live)` (fine-grained data
-  from the camera while streaming) and bridge sensors are `(bridge)`. Native
-  live sensors also expose `source: camera_live_stream` and an `updated`
-  timestamp so dashboards/automations can tell fresh camera data apart from
-  the cloud summary.
+* **Clear source labels**: cloud environment sensors are `(today avg)` — the
+  current cloud day's daily average from Owlet's insights, whose date is in
+  the `date` attribute — native live-stream sensors are `(live)` (real-time,
+  fine-grained data from the camera while streaming) and bridge sensors are
+  `(bridge)`. Native live sensors also expose `source: camera_live_stream` and
+  an `updated` timestamp so dashboards/automations can tell fresh camera data
+  apart from the cloud summary. The insights request uses the same window as
+  the Dream app's Insights tab (`morningReportStartDate = today - 7 days`,
+  `morningReportEndDate = today + 1 day`), so the cloud "today" data includes
+  the current day instead of lagging behind.
 * **Cry events** report durations in seconds (`duration_seconds`, matching
   Owlet's raw payload) and `Cry quiet time` is a native `duration` sensor in
-  minutes; the temperature unit for the cry report's room stats is exposed as
-  `room_temperature_unit`.
+  minutes; the count comes from the event list when Owlet's `totalCryEvents`
+  is missing or lower than the number of listed events. The temperature unit
+  for the cry report's room stats is exposed as `room_temperature_unit`.
 * **Attributes**: timestamps/date values in attributes are ISO-8601 strings,
   daily/hourly environment history stays structured lists, and null
   attributes are omitted.
@@ -770,7 +782,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 130 tests
+pytest                                 # 134 tests
 ```
 
 Layout:

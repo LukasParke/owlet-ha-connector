@@ -115,11 +115,17 @@ _DURATION = SensorDeviceClass.DURATION
 _TIMESTAMP = SensorDeviceClass.TIMESTAMP
 
 def _env_attrs(prefix: str) -> tuple[tuple[str, str], ...]:
-    """Attribute mapping of a primary room-environment sensor."""
+    """Attribute mapping of a primary room-environment sensor.
+
+    The primary cloud sensor is the selected day's daily average (``date``);
+    ``min``/``max`` are that day's range while ``weekly_average`` and
+    ``history_average`` come from Owlet's longer-term summaries.
+    """
     return (
         (f"{prefix}_condition", "condition"),
-        (f"{prefix}_min", "weekly_min"),
-        (f"{prefix}_max", "weekly_max"),
+        (f"{prefix}_date", "date"),
+        (f"{prefix}_min", "min"),
+        (f"{prefix}_max", "max"),
         (f"{prefix}_weekly_avg", "weekly_average"),
         (f"{prefix}_weekly_avg_condition", "weekly_average_condition"),
         (f"{prefix}_history_avg", "history_average"),
@@ -246,18 +252,18 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     # ----- Camera / room environment summary -----
     CloudSensorSpec(
-        "env_temperature_avg", "Room temperature (today)", "camera",
+        "env_temperature_avg", "Room temperature (today avg)", "camera",
         device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
         dynamic_unit="temperature", icon="mdi:thermometer",
         attributes=_TEMP_ATTRS,
     ),
     CloudSensorSpec(
-        "env_humidity_avg", "Room humidity (today)", "camera",
+        "env_humidity_avg", "Room humidity (today avg)", "camera",
         unit=PERCENTAGE, device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent", attributes=_HUMIDITY_ATTRS,
     ),
     CloudSensorSpec(
-        "env_noise_avg", "Room noise (today)", "camera",
+        "env_noise_avg", "Room noise (today avg)", "camera",
         unit=UnitOfSoundPressure.DECIBEL, device_class=SensorDeviceClass.SOUND_PRESSURE,
         state_class=_MEAS, icon="mdi:volume-high", attributes=_NOISE_ATTRS,
     ),

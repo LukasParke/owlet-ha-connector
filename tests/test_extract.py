@@ -120,6 +120,9 @@ def test_extract_cloud_profile_full_snapshot():
 
     # Camera / environment: latest day (2026-12-21) is used for avg/min/max/condition
     assert metrics["env_temperature_unit"] == "F"
+    assert metrics["env_temperature_date"] == "2026-12-21"
+    assert metrics["env_humidity_date"] == "2026-12-21"
+    assert metrics["env_noise_date"] == "2026-12-21"
     assert metrics["env_temperature_avg"] == 71.0
     assert metrics["env_temperature_min"] == 66.0
     assert metrics["env_temperature_max"] == 74.0
@@ -418,3 +421,149 @@ def test_vitals_from_properties_non_sock():
     assert vitals_from_properties(None) == (None, None)
     assert vitals_from_properties({"property": {"name": "FOO", "value": 1}}) == (None, None)
     assert vitals_updated_at({}) is None
+
+
+def _cry_payload(**overrides):
+    base = {
+        "nightQuality": "Good",
+        "nightQualityGrade": "A",
+        "cryInsightTitle": "Copper",
+        "cryInsight": "Few cries",
+        "reportDateStart": "2026-12-22",
+        "quietTime": 400,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_cry_event_count_uses_event_list_when_total_is_zero_or_missing():
+    events = [
+        {
+            "startTime": "2026-12-22T22:00:00-05:00",
+            "endTime": "2026-12-22T22:01:00-05:00",
+            "duration": 60,
+        },
+        {
+            "startTime": "2026-12-22T23:00:00-05:00",
+            "endTime": "2026-12-22T23:02:00-05:00",
+            "duration": 120,
+        },
+    ]
+    # Owlet can send totalCryEvents: 0 while cryEvents already lists events.
+    metrics, groups = extract_cloud_profile(
+        {"cryReport": _cry_payload(totalCryEvents=0, cryEvents=events)}
+    )
+    assert groups == {"cry"}
+    assert metrics["cry_total_events"] == 2
+    assert len(metrics["cry_events"]) == 2
+
+    # Missing totalCryEvents still counts the events.
+    metrics, _groups = extract_cloud_profile(
+        {"cryReport": _cry_payload(cryEvents=events)}
+    )
+    assert metrics["cry_total_events"] == 2
+
+    # A larger declared total wins when the event list is truncated.
+    metrics, _groups = extract_cloud_profile(
+        {"cryReport": _cry_payload(totalCryEvents=7, cryEvents=events)}
+    )
+    assert metrics["cry_total_events"] == 7
+
+
+def test_cry_report_in_progress_zero_is_hidden_but_events_are_shown():
+    # Placeholder in-progress report with a zero total creates no entities.
+    metrics, groups = extract_cloud_profile(
+        {
+            "cryReport": {
+                "nightQuality": "In Progress...",
+                "nightQualityGrade": "IN_PROGRESS",
+                "cryInsightTitle": "Copper",
+                "cryInsight": "Almost there!",
+                "reportDateStart": "2026-12-22",
+                "totalCryEvents": 0,
+                "cryEvents": [],
+            }
+        }
+    )
+    assert metrics == {}
+    assert groups == set()
+
+    # An in-progress report that already carries events is shown with the
+    # real event count.
+    events = [
+        {
+            "startTime": "2026-12-22T23:00:00-05:00",
+            "endTime": "2026-12-22T23:02:00-05:00",
+            "duration": 120,
+        }
+    ]
+    metrics, groups = extract_cloud_profile(
+        {
+            "cryReport": {
+                "nightQualityGrade": "IN_PROGRESS",
+                "reportDateStart": "2026-12-22",
+                "totalCryEvents": 0,
+                "cryEvents": events,
+            }
+        }
+    )
+    assert groups == {"cry"}
+    assert metrics["cry_total_events"] == 1
+    assert len(metrics["cry_events"]) == 1
+
+
+def test_cry_report_finalized_zero_cry_night_is_shown():
+    metrics, groups = extract_cloud_profile(
+        {
+            "cryReport": _cry_payload(
+                nightQuality="Calm", nightQualityGrade="A", totalCryEvents=0, cryEvents=[]
+            )
+        }
+    )
+    assert groups == {"cry"}
+    assert metrics["cry_total_events"] == 0
+    assert metrics["cry_events"] == []
+
+
+def test_latest_empty_report_and_env_day_do_not_hide_real_data():
+    insights = {
+        "morningReports": [
+            {
+                "reportDateStart": "2026-12-21",
+                "reportDateEnd": "2026-12-22",
+                "sleepGrade": "RESTFUL",
+                "totalSleepMinutes": 590,
+            },
+            {
+                "reportDateStart": "2026-12-22",
+                "reportDateEnd": "2026-12-23",
+                "sleepGrade": "IN_PROGRESS",
+                "totalSleepMinutes": None,
+            },
+        ],
+        "cameraSummary": {
+            "temperatureUnit": "F",
+            "roomTemperatureInsights": {"weeklyAvg": 70.5, "hourlyHistory": []},
+            "sevenDay": [
+                {
+                    "summaryDate": "2026-12-21",
+                    "roomTemperature": {"min": 66.0, "max": 74.0, "avg": 71.0},
+                },
+                {
+                    "summaryDate": "2026-12-22",
+                    "roomTemperature": {"min": None, "max": None, "avg": None},
+                },
+            ],
+        },
+    }
+    metrics, groups = extract_cloud_profile(insights)
+    assert groups == {"sleep", "camera"}
+    # The finalized report from the previous night is still used.
+    assert metrics["sleep_grade"] == "RESTFUL"
+    assert metrics["total_sleep_minutes"] == 590
+    assert metrics["sleep_report_date"] == date(2026, 12, 21)
+    # The last day that actually has measurements is used for today's avg.
+    assert metrics["env_temperature_date"] == "2026-12-21"
+    assert metrics["env_temperature_avg"] == 71.0
+    assert metrics["env_temperature_min"] == 66.0
+    assert metrics["env_temperature_max"] == 74.0

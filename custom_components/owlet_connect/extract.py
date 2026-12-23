@@ -433,6 +433,11 @@ def _extract_env(
     )
 
     metrics[f"{prefix}_avg"] = avg
+    metrics[f"{prefix}_date"] = (
+        _date_text(latest_day.get("summaryDate"))
+        if isinstance(latest_day, dict)
+        else None
+    )
     metrics[f"{prefix}_min"] = _first_num(day_detail.get("min"), detail.get("weeklyMin"))
     metrics[f"{prefix}_max"] = _first_num(day_detail.get("max"), detail.get("weeklyMax"))
     metrics[f"{prefix}_condition"] = _first_text(
@@ -510,6 +515,18 @@ def _date_text(value: Any) -> str | None:
     return to_text(value)
 
 
+def _env_day_has_data(day: dict[str, Any]) -> bool:
+    """Return True when a sevenDay entry has any numeric environment value."""
+    for key in ("roomTemperature", "roomHumidity", "roomNoise"):
+        distribution = day.get(key)
+        if isinstance(distribution, dict) and any(
+            to_num(distribution.get(field)) is not None
+            for field in ("min", "max", "avg")
+        ):
+            return True
+    return False
+
+
 def _latest_env_day(seven_day: Any) -> dict[str, Any] | None:
     if not isinstance(seven_day, list):
         return None
@@ -521,13 +538,19 @@ def _latest_env_day(seven_day: Any) -> dict[str, Any] | None:
         parsed = parse_date(day.get("summaryDate"))
         return parsed.isoformat() if parsed else ""
 
-    return max(days, key=sort_key)
+    # Prefer the latest day that actually has measurements, so an empty
+    # placeholder entry for the current day cannot hide the last real day.
+    days_with_data = [d for d in days if _env_day_has_data(d)]
+    return max(days_with_data or days, key=sort_key)
 
 
 def _latest_report(reports: Any) -> dict[str, Any] | None:
+    """Return the most recent morning report that has real measurements."""
     if not isinstance(reports, list):
         return None
-    items = [r for r in reports if isinstance(r, dict)]
+    items = [
+        r for r in reports if isinstance(r, dict) and _report_has_data(r)
+    ]
     if not items:
         return None
 
@@ -611,10 +634,20 @@ def _sleep_window_valid(window: Any) -> bool:
 
 
 def _cry_report_finalized(cry: dict[str, Any]) -> bool:
-    """Return True only when the cry report holds real, finalized data."""
-    if to_num(cry.get("totalCryEvents")) is not None:
-        return True
+    """Return True only when the cry report holds real, finalized data.
+
+    While Owlet builds the night's report the payload can be
+    ``nightQualityGrade: IN_PROGRESS`` with no event list (and occasionally a
+    placeholder ``totalCryEvents: 0``); that must not replace the last
+    finalized report. If an in-progress report already carries events, those
+    events are shown (the event list is the source of truth for the count).
+    """
     if isinstance(cry.get("cryEvents"), list) and cry["cryEvents"]:
+        return True
+    grade = to_text(cry.get("nightQualityGrade"))
+    if grade:
+        if grade.strip().upper() == "IN_PROGRESS":
+            return False
         return True
     if any(
         to_num(dig(cry, "roomTemperature", key)) is not None
@@ -626,8 +659,10 @@ def _cry_report_finalized(cry: dict[str, Any]) -> bool:
         for key in ("min", "avg", "max")
     ):
         return True
-    grade = to_text(cry.get("nightQualityGrade"))
-    return bool(grade and grade.strip().upper() != "IN_PROGRESS")
+    if to_num(cry.get("quietTime")) is not None:
+        return True
+    total = to_num(cry.get("totalCryEvents"))
+    return total is not None and total > 0
 
 
 def extract_cloud_profile(
@@ -648,7 +683,7 @@ def extract_cloud_profile(
 
     # ----- Latest night's sleep report (morningReports) -----
     report = _latest_report(insights.get("morningReports"))
-    if report and _report_has_data(report):
+    if report:
         report_metrics: dict[str, Any] = {
             "sleep_grade": to_text(report.get("sleepGrade")),
             "total_sleep_minutes": to_num(report.get("totalSleepMinutes")),
@@ -802,7 +837,6 @@ def extract_cloud_profile(
     cry = insights.get("cryReport")
     if isinstance(cry, dict) and cry and _cry_report_finalized(cry):
         groups.add("cry")
-        metrics["cry_total_events"] = to_num(cry.get("totalCryEvents"))
         metrics["cry_report_date"] = parse_date(cry.get("reportDateStart"))
         metrics["cry_night_window_start"] = to_text(cry.get("nightWindowStart"))
         metrics["cry_night_window_end"] = to_text(cry.get("nightWindowEnd"))
@@ -844,6 +878,18 @@ def extract_cloud_profile(
                 )
             cry_events.sort(key=lambda item: item.get("start") or "")
         metrics["cry_events"] = cry_events
+        # The event list is the source of truth: Owlet can report
+        # totalCryEvents: 0 (or omit it) while cryEvents already contains the
+        # night's crying episodes (in-progress reports and some finalized
+        # ones). Keep a larger declared total when the list is truncated.
+        declared_total = to_num(cry.get("totalCryEvents"))
+        if declared_total is None:
+            total_events = (
+                len(cry_events) if isinstance(raw_cry_events, list) else None
+            )
+        else:
+            total_events = max(int(declared_total), len(cry_events))
+        metrics["cry_total_events"] = total_events
         metrics["cry_clip_count"] = sum(1 for item in cry_events if item["has_clip"])
 
     # ----- Sleep window (prediction; ignore the placeholder response) -----

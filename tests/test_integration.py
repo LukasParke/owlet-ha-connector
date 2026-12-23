@@ -244,20 +244,21 @@ async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant, 
     assert state.state == "92"
 
     # Environment (native °F, converted by HA to the test unit system)
-    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today_avg")
     assert state is not None
     assert float(state.state) == pytest.approx(21.67, abs=0.1)
     assert state.attributes["condition"] == "IN_RANGE"
-    assert state.attributes["weekly_min"] == 66.0
+    assert state.attributes["date"] == "2026-12-21"
+    assert state.attributes["min"] == 66.0
     assert state.attributes["device_class"] == "temperature"
-    temp_entity = hass.data["sensor"].get_entity("sensor.owlet_emma_room_temperature_today")
+    temp_entity = hass.data["sensor"].get_entity("sensor.owlet_emma_room_temperature_today_avg")
     assert temp_entity.suggested_display_precision == 1
 
-    state = hass.states.get("sensor.owlet_emma_room_humidity_today")
+    state = hass.states.get("sensor.owlet_emma_room_humidity_today_avg")
     assert state is not None
     assert state.state == "43.0"
 
-    state = hass.states.get("sensor.owlet_emma_room_noise_today")
+    state = hass.states.get("sensor.owlet_emma_room_noise_today_avg")
     assert state is not None
     assert state.state == "38.0"
 
@@ -623,7 +624,7 @@ async def test_cloud_entities_appear_when_new_groups_show_up(
 
     # First insights response had no cameraSummary / cryReport.
     assert hass.states.get("sensor.owlet_emma_total_sleep").state == "612"
-    assert hass.states.get("sensor.owlet_emma_room_temperature_today") is None
+    assert hass.states.get("sensor.owlet_emma_room_temperature_today_avg") is None
     assert hass.states.get("sensor.owlet_emma_cry_events") is None
 
     # Next poll returns the full insights payload; the previously missing
@@ -631,7 +632,7 @@ async def test_cloud_entities_appear_when_new_groups_show_up(
     await entry.runtime_data.cloud.async_refresh()
     await hass.async_block_till_done()
 
-    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today_avg")
     assert state is not None
     assert float(state.state) == pytest.approx(21.67, abs=0.1)
     state = hass.states.get("sensor.owlet_emma_cry_events")
@@ -917,7 +918,7 @@ async def test_environment_detail_sensors_and_attributes(
     await hass.async_block_till_done()
 
     # Primary room sensors expose the full daily / hourly / history data.
-    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today_avg")
     assert state is not None
     assert state.attributes["history_average"] == 70.1
     assert state.attributes["weekly_average_condition"] == "IN_RANGE"
@@ -1103,7 +1104,7 @@ async def test_insights_sends_enum_temperature_unit_and_retries_reduced(
     await hass.async_block_till_done()
 
     # The reduced request succeeded and all groups (incl. camera/cry) exist.
-    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today_avg")
     assert state is not None
     assert state.state != "unknown"
     assert hass.states.get("sensor.owlet_emma_total_sleep").state == "612"
@@ -1128,8 +1129,14 @@ async def test_insights_sends_enum_temperature_unit_and_retries_reduced(
     assert first_query["sleepSummary"] == "true"
     assert first_query["cryReports"] == "true"
     assert "morningReportStartDate" in first_query
+    # Matches the Dream app's Insights window: today - 7 .. today + 1.
+    from datetime import date as _date, timedelta as _timedelta
+    today = dt_util.now().date()
+    assert first_query["morningReportStartDate"] == (today - _timedelta(days=7)).isoformat()
+    assert first_query["morningReportEndDate"] == (today + _timedelta(days=1)).isoformat()
     assert second_query["temperatureUnit"] == expected_unit
     assert second_query["morningReportDates"] == "false"
+    assert second_query["morningReportEndDate"] == (today + _timedelta(days=1)).isoformat()
     assert "sleepSummary" not in second_query
     assert "cryReports" not in second_query
     assert "morningReportStartDate" not in second_query
@@ -1328,11 +1335,11 @@ async def test_backfill_imports_environment_and_sleep_statistics(
         hass,
         start,
         end,
-        {"sensor.owlet_emma_room_temperature_today"},
+        {"sensor.owlet_emma_room_temperature_today_avg"},
         "hour",
         None,
         {"mean", "min", "max"},
-    )["sensor.owlet_emma_room_temperature_today"]
+    )["sensor.owlet_emma_room_temperature_today_avg"]
     def _by_time(rows):
         return {
             datetime.fromtimestamp(row["start"], tz=timezone.utc): row for row in rows
@@ -1351,16 +1358,16 @@ async def test_backfill_imports_environment_and_sleep_statistics(
     assert day21["mean"] == pytest.approx(21.667, abs=0.01)  # 71 °F
 
     humidity_stats = statistics_during_period(
-        hass, start, end, {"sensor.owlet_emma_room_humidity_today"}, "hour", None, {"mean", "min", "max"}
-    )["sensor.owlet_emma_room_humidity_today"]
+        hass, start, end, {"sensor.owlet_emma_room_humidity_today_avg"}, "hour", None, {"mean", "min", "max"}
+    )["sensor.owlet_emma_room_humidity_today_avg"]
     humidity_by_time = _by_time(humidity_stats)
     assert humidity_by_time[datetime(2026, 12, 22, 8, tzinfo=timezone.utc)]["mean"] == 42.0
     assert humidity_by_time[datetime(2026, 12, 20, 20, tzinfo=timezone.utc)]["mean"] == 40.0
     assert humidity_by_time[datetime(2026, 12, 20, 20, tzinfo=timezone.utc)]["max"] == 50.0
 
     noise_stats = statistics_during_period(
-        hass, start, end, {"sensor.owlet_emma_room_noise_today"}, "hour", None, {"mean", "min", "max"}
-    )["sensor.owlet_emma_room_noise_today"]
+        hass, start, end, {"sensor.owlet_emma_room_noise_today_avg"}, "hour", None, {"mean", "min", "max"}
+    )["sensor.owlet_emma_room_noise_today_avg"]
     noise_by_time = _by_time(noise_stats)
     assert noise_by_time[datetime(2026, 12, 22, 9, tzinfo=timezone.utc)]["mean"] == 38.0
     assert noise_by_time[datetime(2026, 12, 21, 20, tzinfo=timezone.utc)]["mean"] == 38.0
@@ -1408,12 +1415,12 @@ async def test_backfill_can_be_disabled(recorder_mock, hass: HomeAssistant, aioc
         hass,
         datetime(2026, 12, 19, tzinfo=timezone.utc),
         datetime(2026, 12, 23, tzinfo=timezone.utc),
-        {"sensor.owlet_emma_room_temperature_today"},
+        {"sensor.owlet_emma_room_temperature_today_avg"},
         "hour",
         None,
         {"mean"},
     )
-    assert stats.get("sensor.owlet_emma_room_temperature_today", []) == []
+    assert stats.get("sensor.owlet_emma_room_temperature_today_avg", []) == []
     assert entry.runtime_data.backfill_seen == {}
 
 
@@ -2128,7 +2135,7 @@ async def test_stale_empty_entities_are_cleaned_up_and_only_data_shown(
         "sensor.owlet_emma_predicted_sleep_window_start",
         "sensor.owlet_emma_cry_events",
         "sensor.owlet_emma_latest_camera_clip",
-        "sensor.owlet_emma_room_temperature_today",
+        "sensor.owlet_emma_room_temperature_today_avg",
     ):
         assert hass.states.get(entity_id) is not None, entity_id
 
@@ -2145,7 +2152,7 @@ async def test_stale_empty_entities_are_cleaned_up_and_only_data_shown(
     profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
     assert profile.groups == {"camera"}
     # Camera environment data is shown...
-    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today_avg")
     assert state is not None
     assert hass.states.get("sensor.owlet_emma_room_temperature_live") is None
     # ...while sleep/health/window/cry/clip entities were removed.
@@ -2164,4 +2171,4 @@ async def test_stale_empty_entities_are_cleaned_up_and_only_data_shown(
     assert registry.async_get("sensor.owlet_emma_sleep_grade") is None
     assert registry.async_get("sensor.owlet_emma_cry_events") is None
     assert registry.async_get("sensor.owlet_emma_latest_camera_clip") is None
-    assert registry.async_get("sensor.owlet_emma_room_temperature_today") is not None
+    assert registry.async_get("sensor.owlet_emma_room_temperature_today_avg") is not None

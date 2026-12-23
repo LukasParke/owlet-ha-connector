@@ -423,12 +423,18 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         today: Any,
         debug: dict[str, Any],
     ) -> dict[str, Any] | None:
+        # The Dream app's Insights tab requests a 7-night window ending
+        # tomorrow (today - 7 .. today + 1). Ending the window today would
+        # exclude the current day's report/environment data, leaving "today"
+        # values a day behind the app (and the live camera stream).
+        start_date = today - timedelta(days=7)
+        end_date = today + timedelta(days=1)
         try:
             result = await self.client.async_get_insights(
                 profile_id,
                 time_zone=time_zone,
-                start_date=today - timedelta(days=7),
-                end_date=today,
+                start_date=start_date,
+                end_date=end_date,
                 temperature_unit=temperature_unit,
             )
             debug["insights"] = "ok"
@@ -451,7 +457,7 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 result = await self.client.async_get_insights(
                     profile_id,
                     time_zone=time_zone,
-                    end_date=today,
+                    end_date=end_date,
                     temperature_unit=temperature_unit,
                     include_extras=False,
                 )
