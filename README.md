@@ -272,10 +272,11 @@ Test notes:
   `sensor.owlet_smart_sock_3_oxygen_saturation`, …) come from the device names
   in `tests/conftest.py`; adjust them if you rename the sample data.
 * CI (`.github/workflows/tests.yml`) runs the suite with coverage on both
-  stacks (HA 2026.10 / Python 3.14 via `requirements-dev.txt`, HA 2025.1 /
-  Python 3.12 via `requirements-dev-legacy.txt`) plus `ruff check` on every
-  push and pull request. Coverage must stay above 75% (currently ~80%). Run
-  Ruff locally with `ruff check custom_components tests scripts`.
+  stacks (HA 2026.10 / Python 3.14 via `requirements-dev.txt`, plus a legacy
+  HA 2025.1 / Python 3.12 compatibility job with its top-level pins inline in
+  the workflow) and `ruff check` on every push and pull request. Coverage must
+  stay above 75% (currently ~80%). Run Ruff locally with
+  `ruff check custom_components tests scripts`.
 
 ---
 

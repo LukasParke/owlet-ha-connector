@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.8.3]
+- Moved the legacy HA 2025.1 compatibility pins inline into the CI workflow and deleted `requirements-dev-legacy.txt`, keeping the repository's dependency manifests clean (resolves the dev-only Dependabot alert noise).
+
 ## [0.8.2]
 - Alert tests unload their config entries explicitly so transient detection-hold timers are cancelled cleanly (fixes the HA 2025.1 CI teardown check).
 

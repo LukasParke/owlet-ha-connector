@@ -18,16 +18,27 @@ jobs:
             requirements: requirements-dev.txt
           - name: HA 2025.1 / Python 3.12
             python-version: "3.12"
-            requirements: requirements-dev-legacy.txt
+            requirements: legacy-inline
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: ${{ matrix.requirements }}
-      - name: Install test dependencies
-        run: pip install -r ${{ matrix.requirements }}
+      - name: Install test dependencies (latest HA)
+        if: matrix.requirements == 'requirements-dev.txt'
+        run: pip install -r requirements-dev.txt
+      - name: Install test dependencies (legacy HA 2025.1)
+        if: matrix.requirements != 'requirements-dev.txt'
+        run: >-
+          pip install
+          homeassistant==2025.1.4
+          pytest-homeassistant-custom-component==0.13.205
+          habluetooth==6.1.0
+          bluetooth-auto-recovery==1.7.2
+          PyTurboJPEG==1.7.5
+          av==13.1.0
+          numpy==2.2.0
+          pillow==11.0.0
       - name: Run tests with coverage
         run: pytest -q --cov=custom_components.owlet_connect --cov-report=term-missing
 
