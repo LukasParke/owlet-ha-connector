@@ -20,7 +20,15 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfTemperature
+from homeassistant.const import (
+    LIGHT_LUX,
+    PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
+    UnitOfSoundPressure,
+    UnitOfTemperature,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -32,7 +40,7 @@ from .coordinator import (
     OwletRuntimeData,
 )
 from .entity import profile_device_info, sock_device_info
-from .extract import SLEEP_STATE_LABELS
+from .extract import BODY_POSITION_LABELS, SLEEP_STATE_LABELS
 
 
 # ---------------------------------------------------------------------------
@@ -49,6 +57,7 @@ class CloudSensorSpec:
     icon: str | None = None
     enabled_default: bool = True
     diagnostic: bool = False
+    suggested_display_precision: int | None = None
     dynamic_unit: str | None = None
     attributes: tuple[tuple[str, str], ...] = ()
 
@@ -63,6 +72,8 @@ class BridgeSensorSpec:
     device_class: SensorDeviceClass | None = None
     state_class: SensorStateClass | None = None
     icon: str | None = None
+    diagnostic: bool = False
+    suggested_display_precision: int | None = None
 
 
 @dataclass(frozen=True)
@@ -75,9 +86,10 @@ class LiveSensorSpec:
     icon: str | None = None
     enabled_default: bool = True
     diagnostic: bool = False
-    kind: str = "vitals"  # "vitals" | "sleep_state" | "updated_at"
+    kind: str = "vitals"  # "vitals" | "sleep_state" | "body_position" | "updated_at"
     attribute_key: str | None = None
     options: tuple[str, ...] | None = None
+    suggested_display_precision: int | None = None
 
 
 SLEEP_STATE_OPTIONS: tuple[str, ...] = (
@@ -85,6 +97,15 @@ SLEEP_STATE_OPTIONS: tuple[str, ...] = (
     "awake",
     "light_sleep",
     "deep_sleep",
+)
+BODY_POSITION_OPTIONS: tuple[str, ...] = (
+    "on_back",
+    "side",
+    "tummy",
+    "moving",
+    "no_data",
+    "undetected",
+    "unknown",
 )
 
 
@@ -121,7 +142,7 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "total_sleep_minutes", "Total sleep", "sleep",
-        unit="min", device_class=_DURATION, state_class=_MEAS, icon="mdi:sleep",
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS, icon="mdi:sleep",
     ),
     CloudSensorSpec(
         "wakings", "Night wakings", "sleep",
@@ -129,20 +150,20 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "longest_sleep_segment_minutes", "Longest sleep segment", "sleep",
-        unit="min", device_class=_DURATION, state_class=_MEAS,
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS,
         icon="mdi:timeline-clock",
     ),
     CloudSensorSpec(
         "deep_sleep_minutes", "Deep sleep", "sleep",
-        unit="min", device_class=_DURATION, state_class=_MEAS, icon="mdi:sleep",
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS, icon="mdi:sleep",
     ),
     CloudSensorSpec(
         "light_sleep_minutes", "Light sleep", "sleep",
-        unit="min", device_class=_DURATION, state_class=_MEAS, icon="mdi:sleep",
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS, icon="mdi:sleep",
     ),
     CloudSensorSpec(
         "awake_minutes", "Awake time", "sleep",
-        unit="min", device_class=_DURATION, state_class=_MEAS,
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS,
         icon="mdi:eye-outline",
     ),
     CloudSensorSpec(
@@ -157,7 +178,7 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     # ----- Sleep summary (7-night trends) -----
     CloudSensorSpec(
         "night_duration_avg", "Night sleep (7-night average)", "sleep",
-        unit="min", device_class=_DURATION, state_class=_MEAS,
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS,
         icon="mdi:calendar-week",
     ),
     CloudSensorSpec(
@@ -166,20 +187,20 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "night_stretch_avg", "Longest stretch (7-night average)", "sleep",
-        unit="min", device_class=_DURATION, state_class=_MEAS,
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS,
         icon="mdi:timeline-clock",
     ),
     CloudSensorSpec(
         "deep_sleep_pct_avg", "Deep sleep average", "sleep",
-        unit="%", state_class=_MEAS, icon="mdi:sleep",
+        unit=PERCENTAGE, state_class=_MEAS, icon="mdi:sleep",
     ),
     CloudSensorSpec(
         "light_sleep_pct_avg", "Light sleep average", "sleep",
-        unit="%", state_class=_MEAS, icon="mdi:sleep",
+        unit=PERCENTAGE, state_class=_MEAS, icon="mdi:sleep",
     ),
     CloudSensorSpec(
         "awake_pct_avg", "Awake average", "sleep",
-        unit="%", state_class=_MEAS, icon="mdi:eye-outline",
+        unit=PERCENTAGE, state_class=_MEAS, icon="mdi:eye-outline",
     ),
     CloudSensorSpec(
         "core_sleep_onset_avg", "Core sleep onset average", "sleep",
@@ -192,11 +213,11 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     # ----- Health summary -----
     CloudSensorSpec(
         "sock_wearing_score", "Sock wearing score", "health",
-        unit="%", state_class=_MEAS, icon="mdi:percent",
+        unit=PERCENTAGE, state_class=_MEAS, icon="mdi:percent",
     ),
     CloudSensorSpec(
         "age_in_weeks", "Age in weeks", "health",
-        unit="wk", state_class=_MEAS, icon="mdi:calendar-clock",
+        unit=UnitOfTime.WEEKS, state_class=_MEAS, icon="mdi:calendar-clock",
     ),
     CloudSensorSpec(
         "pulse_rate_weekly_avg", "Pulse rate (7-night average)", "health",
@@ -204,7 +225,7 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "oxygen_weekly_avg", "Oxygen (7-night average)", "health",
-        unit="%", state_class=_MEAS, icon="mdi:lungs",
+        unit=PERCENTAGE, state_class=_MEAS, icon="mdi:lungs",
     ),
     CloudSensorSpec(
         "pulse_rate_trend", "Pulse rate trend", "health",
@@ -231,12 +252,12 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "env_humidity_avg", "Room humidity", "camera",
-        unit="%", device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
+        unit=PERCENTAGE, device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent", attributes=_HUMIDITY_ATTRS,
     ),
     CloudSensorSpec(
         "env_noise_avg", "Room noise", "camera",
-        unit="dB", device_class=SensorDeviceClass.SOUND_PRESSURE,
+        unit=UnitOfSoundPressure.DECIBEL, device_class=SensorDeviceClass.SOUND_PRESSURE,
         state_class=_MEAS, icon="mdi:volume-high", attributes=_NOISE_ATTRS,
     ),
     CloudSensorSpec(
@@ -264,37 +285,37 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "env_humidity_weekly_min", "Room humidity weekly minimum", "camera",
-        unit="%", device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
+        unit=PERCENTAGE, device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent",
         attributes=(("env_humidity_weekly_min_condition", "condition"),),
     ),
     CloudSensorSpec(
         "env_humidity_weekly_max", "Room humidity weekly maximum", "camera",
-        unit="%", device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
+        unit=PERCENTAGE, device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent",
         attributes=(("env_humidity_weekly_max_condition", "condition"),),
     ),
     CloudSensorSpec(
         "env_humidity_history_avg", "Room humidity history average", "camera",
-        unit="%", device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
+        unit=PERCENTAGE, device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent",
         attributes=(("env_humidity_history_avg_condition", "condition"),),
     ),
     CloudSensorSpec(
         "env_noise_weekly_min", "Room noise weekly minimum", "camera",
-        unit="dB", device_class=SensorDeviceClass.SOUND_PRESSURE,
+        unit=UnitOfSoundPressure.DECIBEL, device_class=SensorDeviceClass.SOUND_PRESSURE,
         state_class=_MEAS, icon="mdi:volume-low",
         attributes=(("env_noise_weekly_min_condition", "condition"),),
     ),
     CloudSensorSpec(
         "env_noise_weekly_max", "Room noise weekly maximum", "camera",
-        unit="dB", device_class=SensorDeviceClass.SOUND_PRESSURE,
+        unit=UnitOfSoundPressure.DECIBEL, device_class=SensorDeviceClass.SOUND_PRESSURE,
         state_class=_MEAS, icon="mdi:volume-high",
         attributes=(("env_noise_weekly_max_condition", "condition"),),
     ),
     CloudSensorSpec(
         "env_noise_history_avg", "Room noise history average", "camera",
-        unit="dB", device_class=SensorDeviceClass.SOUND_PRESSURE,
+        unit=UnitOfSoundPressure.DECIBEL, device_class=SensorDeviceClass.SOUND_PRESSURE,
         state_class=_MEAS, icon="mdi:volume-medium",
         attributes=(("env_noise_history_avg_condition", "condition"),),
     ),
@@ -326,6 +347,7 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "cry_quiet_time", "Cry quiet time", "cry",
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS,
         icon="mdi:volume-off", enabled_default=False,
     ),
     CloudSensorSpec(
@@ -377,7 +399,7 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "last_sleep_minutes", "Last sleep duration", "sessions",
-        unit="min", device_class=_DURATION, state_class=_MEAS,
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS,
         icon="mdi:timer-outline",
     ),
     CloudSensorSpec(
@@ -386,7 +408,7 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "sleep_cumulative_minutes", "Sleep (latest day)", "sessions",
-        unit="min", device_class=_DURATION, state_class=_MEAS,
+        unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS,
         icon="mdi:calendar-today", enabled_default=False,
     ),
     CloudSensorSpec(
@@ -412,34 +434,37 @@ class NativeSensorSpec:
     device_class: SensorDeviceClass | None = None
     state_class: SensorStateClass | None = None
     icon: str | None = None
+    diagnostic: bool = False
+    suggested_display_precision: int | None = None
 
 
 NATIVE_SENSOR_SPECS: tuple[NativeSensorSpec, ...] = (
     NativeSensorSpec(
-        "temperature", "Native live room temperature",
+        "temperature", "Native room temperature",
         unit=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
         icon="mdi:thermometer",
     ),
     NativeSensorSpec(
-        "humidity", "Native live room humidity", unit="%",
+        "humidity", "Native room humidity", unit=PERCENTAGE,
         device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent",
     ),
     NativeSensorSpec(
-        "sound_level", "Native live room noise", unit="dB",
+        "sound_level", "Native room noise", unit=UnitOfSoundPressure.DECIBEL,
         device_class=SensorDeviceClass.SOUND_PRESSURE, state_class=_MEAS,
         icon="mdi:volume-high",
     ),
     NativeSensorSpec(
-        "illuminance", "Native live room brightness", unit="lx",
+        "illuminance", "Native room brightness", unit=LIGHT_LUX,
         device_class=SensorDeviceClass.ILLUMINANCE, state_class=_MEAS,
         icon="mdi:brightness-6",
     ),
     NativeSensorSpec(
-        "wifi_signal", "Native camera Wi-Fi signal", unit="dBm",
+        "wifi_signal", "Native camera Wi-Fi signal",
+        unit=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
         device_class=SensorDeviceClass.SIGNAL_STRENGTH, state_class=_MEAS,
-        icon="mdi:wifi",
+        icon="mdi:wifi", diagnostic=True,
     ),
 )
 
@@ -451,31 +476,32 @@ BRIDGE_SENSOR_SPECS: tuple[BridgeSensorSpec, ...] = (
         icon="mdi:thermometer",
     ),
     BridgeSensorSpec(
-        "humidity", "Live room humidity", unit="%",
+        "humidity", "Live room humidity", unit=PERCENTAGE,
         device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent",
     ),
     BridgeSensorSpec(
-        "noise", "Live room noise", unit="dB",
+        "noise", "Live room noise", unit=UnitOfSoundPressure.DECIBEL,
         device_class=SensorDeviceClass.SOUND_PRESSURE, state_class=_MEAS,
         icon="mdi:volume-high",
     ),
     BridgeSensorSpec(
-        "brightness", "Live room brightness", unit="lx",
+        "brightness", "Live room brightness", unit=LIGHT_LUX,
         device_class=SensorDeviceClass.ILLUMINANCE, state_class=_MEAS,
         icon="mdi:brightness-6",
     ),
     BridgeSensorSpec(
-        "wifi_rssi", "Live camera Wi-Fi signal", unit="dBm",
+        "wifi_rssi", "Live camera Wi-Fi signal",
+        unit=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
         device_class=SensorDeviceClass.SIGNAL_STRENGTH, state_class=_MEAS,
-        icon="mdi:wifi",
+        icon="mdi:wifi", diagnostic=True,
     ),
 )
 
 
 LIVE_SENSOR_SPECS: tuple[LiveSensorSpec, ...] = (
     LiveSensorSpec(
-        "ox", "Oxygen saturation", unit="%", state_class=_MEAS,
+        "ox", "Oxygen saturation", unit=PERCENTAGE, state_class=_MEAS,
         icon="mdi:lungs",
     ),
     LiveSensorSpec(
@@ -483,7 +509,7 @@ LIVE_SENSOR_SPECS: tuple[LiveSensorSpec, ...] = (
         icon="mdi:heart-pulse",
     ),
     LiveSensorSpec(
-        "oxta", "Oxygen 10-minute average", unit="%", state_class=_MEAS,
+        "oxta", "Oxygen 10-minute average", unit=PERCENTAGE, state_class=_MEAS,
         icon="mdi:lungs",
     ),
     LiveSensorSpec(
@@ -503,10 +529,11 @@ LIVE_SENSOR_SPECS: tuple[LiveSensorSpec, ...] = (
         icon="mdi:sleep", options=SLEEP_STATE_OPTIONS,
     ),
     LiveSensorSpec(
-        "bp", "Body position", icon="mdi:baby", attribute_key="body_position_label",
+        "bp", "Body position", device_class=SensorDeviceClass.ENUM,
+        kind="body_position", icon="mdi:baby", options=BODY_POSITION_OPTIONS,
     ),
     LiveSensorSpec(
-        "bat", "Sock battery", unit="%", device_class=SensorDeviceClass.BATTERY,
+        "bat", "Sock battery", unit=PERCENTAGE, device_class=SensorDeviceClass.BATTERY,
         state_class=_MEAS,
     ),
     LiveSensorSpec(
@@ -558,11 +585,11 @@ LIVE_SENSOR_SPECS: tuple[LiveSensorSpec, ...] = (
         icon="mdi:heart-plus", enabled_default=False, diagnostic=True,
     ),
     LiveSensorSpec(
-        "oxl", "Low oxygen threshold", unit="%", state_class=_MEAS,
+        "oxl", "Low oxygen threshold", unit=PERCENTAGE, state_class=_MEAS,
         icon="mdi:lungs", enabled_default=False, diagnostic=True,
     ),
     LiveSensorSpec(
-        "oxh", "High oxygen threshold", unit="%", state_class=_MEAS,
+        "oxh", "High oxygen threshold", unit=PERCENTAGE, state_class=_MEAS,
         icon="mdi:lungs", enabled_default=False, diagnostic=True,
     ),
     LiveSensorSpec(
@@ -586,8 +613,10 @@ LIVE_SENSOR_SPECS: tuple[LiveSensorSpec, ...] = (
         enabled_default=False, diagnostic=True,
     ),
     LiveSensorSpec(
-        "rsi", "Bluetooth RSSI (raw)", icon="mdi:signal",
-        enabled_default=False, diagnostic=True,
+        "rsi", "Bluetooth signal",
+        unit=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH, state_class=_MEAS,
+        icon="mdi:signal", enabled_default=False, diagnostic=True,
     ),
     LiveSensorSpec(
         "srf", "Sock readings flag", icon="mdi:flag-outline",
@@ -607,6 +636,48 @@ LIVE_SENSOR_SPECS: tuple[LiveSensorSpec, ...] = (
 # ---------------------------------------------------------------------------
 # Entities
 # ---------------------------------------------------------------------------
+def _suggested_precision(spec: Any) -> int | None:
+    """Return a sensible display precision for native Home Assistant formatting."""
+    explicit = getattr(spec, "suggested_display_precision", None)
+    if explicit is not None:
+        return explicit
+    device_class = getattr(spec, "device_class", None)
+    if device_class in (
+        SensorDeviceClass.TEMPERATURE,
+        SensorDeviceClass.HUMIDITY,
+        SensorDeviceClass.SOUND_PRESSURE,
+    ):
+        return 1
+    if device_class in (
+        SensorDeviceClass.ILLUMINANCE,
+        SensorDeviceClass.SIGNAL_STRENGTH,
+        SensorDeviceClass.BATTERY,
+        SensorDeviceClass.DURATION,
+    ):
+        return 0
+    if getattr(spec, "state_class", None) == SensorStateClass.MEASUREMENT:
+        return 0
+    return None
+
+
+def _apply_sensor_spec(entity: SensorEntity, spec: Any) -> None:
+    """Apply shared Home Assistant sensor metadata from a spec dataclass."""
+    entity._attr_has_entity_name = True
+    entity._attr_name = spec.name
+    entity._attr_icon = getattr(spec, "icon", None)
+    entity._attr_native_unit_of_measurement = getattr(spec, "unit", None)
+    entity._attr_device_class = getattr(spec, "device_class", None)
+    entity._attr_state_class = getattr(spec, "state_class", None)
+    precision = _suggested_precision(spec)
+    if precision is not None:
+        entity._attr_suggested_display_precision = precision
+    entity._attr_entity_registry_enabled_default = getattr(
+        spec, "enabled_default", True
+    )
+    if getattr(spec, "diagnostic", False):
+        entity._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+
 class _OwletSensorBase(SensorEntity):
     """Shared attribute setup for the sensor entities."""
 
@@ -614,16 +685,7 @@ class _OwletSensorBase(SensorEntity):
 
     def _apply_spec(self, spec: CloudSensorSpec | LiveSensorSpec) -> None:
         self._spec = spec
-        self._attr_has_entity_name = True
-        self._attr_name = spec.name
-        self._attr_icon = spec.icon
-        if isinstance(spec, CloudSensorSpec) or isinstance(spec, LiveSensorSpec):
-            self._attr_native_unit_of_measurement = spec.unit
-            self._attr_device_class = spec.device_class
-            self._attr_state_class = spec.state_class
-            self._attr_entity_registry_enabled_default = spec.enabled_default
-            if spec.diagnostic:
-                self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        _apply_sensor_spec(self, spec)
 
 
 class OwletCloudSensor(_OwletSensorBase, CoordinatorEntity[OwletCloudCoordinator]):
@@ -734,6 +796,11 @@ class OwletLiveSensor(_OwletSensorBase, CoordinatorEntity[OwletAylaCoordinator])
             if not isinstance(code, (int, float)):
                 return None
             return SLEEP_STATE_LABELS.get(int(code), "unknown")
+        if spec.kind == "body_position":
+            code = self._metrics.get("bp")
+            if not isinstance(code, (int, float)):
+                return None
+            return BODY_POSITION_LABELS.get(int(code), "unknown")
         return self._metrics.get(spec.key)
 
     @property
@@ -743,6 +810,9 @@ class OwletLiveSensor(_OwletSensorBase, CoordinatorEntity[OwletAylaCoordinator])
             return None
         if spec.kind == "sleep_state":
             code = self._metrics.get("ss")
+            return {"code": code} if isinstance(code, (int, float)) else None
+        if spec.kind == "body_position":
+            code = self._metrics.get("bp")
             return {"code": code} if isinstance(code, (int, float)) else None
         if spec.attribute_key is None:
             return None
@@ -766,12 +836,7 @@ class OwletBridgeSensor(
         self._runtime = runtime
         self._profile_id = profile_id
         self._spec = spec
-        self._attr_has_entity_name = True
-        self._attr_name = spec.name
-        self._attr_icon = spec.icon
-        self._attr_native_unit_of_measurement = spec.unit
-        self._attr_device_class = spec.device_class
-        self._attr_state_class = spec.state_class
+        _apply_sensor_spec(self, spec)
         self._attr_unique_id = (
             f"{runtime.entry_id}_profile_{profile_id}_live_{spec.key}"
         )
@@ -914,11 +979,7 @@ class OwletNativeSensor(_OwletNativeEntity):
     ) -> None:
         super().__init__(runtime, profile_id, manager, f"native_{spec.attr}")
         self._spec = spec
-        self._attr_name = spec.name
-        self._attr_icon = spec.icon
-        self._attr_native_unit_of_measurement = spec.unit
-        self._attr_device_class = spec.device_class
-        self._attr_state_class = spec.state_class
+        _apply_sensor_spec(self, spec)
 
     @property
     def available(self) -> bool:

@@ -44,8 +44,8 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 | Owlet cloud (REST, default every 5 min; static account resources cached 30 min) | Sleep grade, total sleep, night wakings, longest stretch, deep/light/awake durations, 7-night sleep averages, sock wearing score, pulse-rate & oxygen weekly averages, **full room-environment data** (current, weekly min/max/average and history average for temperature, humidity and noise — each with its condition — plus the 7-day daily breakdown, trend, insight and 48-point hourly history), cry events list & cry report, predicted sleep window, last sleep session start/end/duration/type, "sleep in progress" |
 | **Statistics backfill** (recorder) | Imports Owlet's hourly room-environment history, 7-day daily aggregates and past nightly sleep reports into Home Assistant long-term statistics, so history graphs are filled in immediately and new hourly points are added on every poll |
 | Camera clips (Owlet clip list + AWS Kinesis Video, with the cloud poll) | Latest recorded clip per camera as the **camera entity fallback** (HLS stream + still image decoded from the MP4), clip sensors (latest clip start/event, 7-day clip count), clip count/event/name/stream attributes, cry events with clip references |
-| **Native live video** (embedded TUTK runtime, default enabled) | **Live H.264 video in the camera entity** (loopback MPEG-TS source for HA stream, optional AAC audio), live JPEG snapshots, runtime status + probe diagnostics, and optional live room sensors (temperature, humidity, noise, brightness, Wi-Fi RSSI) emitted by the camera during the stream session |
-| Optional Owlet-To-Rtsp bridge (default 10 s live-sensor poll) | Live RTSP stream + bridge live JPEG snapshots + live room sensors (temperature, humidity, noise, brightness, Wi-Fi RSSI) — alternative/fallback when not using the embedded runtime |
+| **Native live video** (embedded TUTK runtime, default enabled) | **Live H.264 video in the camera entity** (loopback MPEG-TS source for HA stream, optional AAC audio), live JPEG snapshots, runtime status + probe diagnostics, and optional live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal; native Home Assistant device classes/units, Wi-Fi as diagnostic) emitted by the camera during the stream session |
+| Optional Owlet-To-Rtsp bridge (default 10 s live-sensor poll) | Live RTSP stream + bridge live JPEG snapshots + live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal) — alternative/fallback when not using the embedded runtime |
 | Ayla cloud (live, default every 30 s) | Oxygen saturation, heart rate, 10-minute oxygen average, skin temperature (°C), perfusion index, sleep state (enum), body position, sock battery, battery time remaining, last reading time, base-station state, charging/connection status, Bluetooth RSSI, alarm thresholds/masks; binary sensors for connectivity, awake, base-station power and the sock's alarm bit field; a **Base station** on/off switch |
 
 Per-profile cloud entities are attached to a device for each child/pregnancy
@@ -198,7 +198,7 @@ Notes:
   session. Turn **Keep native camera session warm** off if you mostly watch in
   the Owlet app; HA then reconnects automatically when live view is opened and
   keeps the session for `native_idle_timeout` seconds (default 120).
-* Native live room sensors (`sensor.owlet_<name>_native_live_*`) update only
+* Native live room sensors (`Native room temperature/humidity/noise/brightness`, `Native camera Wi-Fi signal`) update only
   while the native stream session is active (the helper reports temperature,
   humidity, noise, brightness and Wi-Fi RSSI from the video frame info and
   camera telemetry); values are retained afterwards.
@@ -552,6 +552,47 @@ decoder; the integration adds no extra Python requirements.
 
 ---
 
+## Entity presentation & native Home Assistant types
+
+The entity model is aligned with Home Assistant's native sensor/binary-sensor
+semantics so dashboards, statistics, history and automations work without
+templates:
+
+* **Units & device classes** use Home Assistant constants: temperatures are
+  `temperature` sensors in °C/°F (following the API's `temperatureUnit` and
+  converted by HA to your unit system), humidity is `humidity` in `%`, room
+  noise is `sound_pressure` in `dB`, brightness is `illuminance` in `lx`,
+  Wi-Fi/Bluetooth signal is `signal_strength` in `dBm`, sleep/cry durations are
+  `duration` in `min`, timestamps are `timestamp` sensors, battery is
+  `battery` in `%`, and age is in native weeks (`w`).
+* **Numeric statistics** use `state_class: measurement`, so long-term
+  statistics (and the backfill) work natively for environment, sleep, cry and
+  live sensors.
+* **Display precision**: one decimal for temperature/humidity/noise, zero
+  decimals for counts, minutes, percentages, brightness and signal strength
+  (`suggested_display_precision`).
+* **Enums**: `Sleep state` (`unknown` / `awake` / `light_sleep` / `deep_sleep`)
+  and `Body position` (`on_back` / `side` / `tummy` / `moving` / `no_data` /
+  `undetected` / `unknown`) are native `enum` sensors. The state is the
+  readable label and the raw numeric code is exposed as the `code` attribute
+  (previously Body position showed the raw number).
+* **Diagnostic category**: raw protocol values (bitmasks, thresholds,
+  movement bucket, raw charging/connection flags, monitoring start/session,
+  hardware/firmware fields, sleep origin), Wi-Fi signal sensors, native status
+  and the runtime probe button are `diagnostic`; verbose raw entities are
+  disabled by default and can be enabled per entity. Primary measurements,
+  alarm binary sensors and controls stay in the main device section.
+* **Binary sensors** use native device classes (`connectivity`, `power`,
+  `problem`, `running`) with consistent icons (`Awake`, alarms, base station).
+* **Camera**: brand `Owlet`, model `Owlet Camera`; clip and live-sensor
+  attributes are filtered so empty/null values are not shown.
+* **Attributes**: timestamps/date values in attributes are ISO-8601 strings,
+  daily/hourly environment history stays structured lists, and null
+  attributes are omitted.
+* Entity unique ids are unchanged from v0.4.x, so existing entity ids,
+  automations and statistics keep working; only friendly names/precision (and
+  the Body position state label) change.
+
 ## Limitations & notes
 
 * **Unofficial / private API.** Request shapes were reconstructed from the
@@ -701,7 +742,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 124 tests
+pytest                                 # 127 tests
 ```
 
 Layout:

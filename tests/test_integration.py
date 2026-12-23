@@ -249,6 +249,9 @@ async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant, 
     assert float(state.state) == pytest.approx(21.67, abs=0.1)
     assert state.attributes["condition"] == "IN_RANGE"
     assert state.attributes["weekly_min"] == 66.0
+    assert state.attributes["device_class"] == "temperature"
+    temp_entity = hass.data["sensor"].get_entity("sensor.owlet_emma_room_temperature")
+    assert temp_entity.suggested_display_precision == 1
 
     state = hass.states.get("sensor.owlet_emma_room_humidity")
     assert state is not None
@@ -317,8 +320,12 @@ async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant, 
 
     state = hass.states.get("sensor.owlet_smart_sock_3_body_position")
     assert state is not None
-    assert state.state == "0"
-    assert state.attributes["label"] == "on_back"
+    assert state.state == "on_back"
+    assert state.attributes["code"] == 0
+    assert state.attributes["device_class"] == "enum"
+    assert "on_back" in state.attributes["options"]
+    assert "unknown" in state.attributes["options"]
+    assert "suggested_display_precision" not in state.attributes
 
     # Binary sensors
     state = hass.states.get("binary_sensor.owlet_smart_sock_3_connected")
@@ -332,6 +339,7 @@ async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant, 
     state = hass.states.get("binary_sensor.owlet_smart_sock_3_awake")
     assert state is not None
     assert state.state == "off"
+    assert state.attributes["icon"] == "mdi:eye-outline"
 
     state = hass.states.get("switch.owlet_smart_sock_3_base_station")
     assert state is not None
@@ -681,6 +689,7 @@ async def test_camera_and_clip_entities(hass: HomeAssistant, aioclient_mock):
     state = hass.states.get("camera.owlet_emma_camera")
     assert state is not None
     assert state.attributes["brand"] == "Owlet"
+    assert state.attributes["model_name"] == "Owlet Camera"
     assert state.attributes["clip_count"] == 2
     assert state.attributes["clip_event"] == "crying"
     assert state.attributes["clip_stream"] == "emma-camera-stream-2"
@@ -1719,12 +1728,12 @@ async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioc
     assert state.state == "ready"
     assert state.attributes["stream_available"] is True
     assert state.attributes["local_sensors_enabled"] is True
-    state = hass.states.get("sensor.owlet_emma_native_live_room_temperature")
+    state = hass.states.get("sensor.owlet_emma_native_room_temperature")
     assert state is not None
     assert float(state.state) == pytest.approx(22.0)
-    assert hass.states.get("sensor.owlet_emma_native_live_room_humidity").state == "50"
-    assert hass.states.get("sensor.owlet_emma_native_live_room_noise").state == "40"
-    assert hass.states.get("sensor.owlet_emma_native_live_room_brightness").state == "300"
+    assert hass.states.get("sensor.owlet_emma_native_room_humidity").state == "50"
+    assert hass.states.get("sensor.owlet_emma_native_room_noise").state == "40"
+    assert hass.states.get("sensor.owlet_emma_native_room_brightness").state == "300"
     assert hass.states.get("sensor.owlet_emma_native_camera_wi_fi_signal").state == "-60"
 
     # Camera exists without clips (native-only) and streams the loopback source.

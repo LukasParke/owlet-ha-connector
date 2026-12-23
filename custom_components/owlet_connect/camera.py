@@ -102,6 +102,7 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
 
     _attr_supported_features = CameraEntityFeature.STREAM
     _attr_brand = "Owlet"
+    _attr_model = "Owlet Camera"
     _attr_name = "Camera"
 
     def __init__(self, runtime: OwletRuntimeData, profile_id: str) -> None:

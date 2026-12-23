@@ -37,6 +37,7 @@ class LiveBinarySpec:
     kind: str  # "connectivity" | "base_station" | "alarm"
     mask: int = 0
     device_class: BinarySensorDeviceClass | None = None
+    icon: str | None = None
     enabled_default: bool = True
     diagnostic: bool = False
 
@@ -50,6 +51,7 @@ def _alarm(
         kind="alarm",
         mask=ALARM_BITS[bits_key],
         device_class=BinarySensorDeviceClass.PROBLEM,
+        icon="mdi:alert-circle-outline",
         enabled_default=enabled,
         diagnostic=diagnostic,
     )
@@ -59,12 +61,14 @@ LIVE_BINARY_SPECS: tuple[LiveBinarySpec, ...] = (
     LiveBinarySpec(
         "connected", "Connected", "connectivity",
         device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        icon="mdi:bluetooth-connect",
     ),
     LiveBinarySpec(
         "base_station_on", "Base station on", "base_station",
         device_class=BinarySensorDeviceClass.POWER,
+        icon="mdi:access-point",
     ),
-    LiveBinarySpec("awake", "Awake", "awake"),
+    LiveBinarySpec("awake", "Awake", "awake", icon="mdi:eye-outline"),
     _alarm("Low oxygen alarm", "low_oxygen"),
     _alarm("High oxygen alarm", "high_oxygen"),
     _alarm("Low heart rate alarm", "low_heart_rate"),
@@ -116,6 +120,7 @@ class OwletSockBinarySensor(
         self._attr_has_entity_name = True
         self._attr_name = spec.name
         self._attr_device_class = spec.device_class
+        self._attr_icon = spec.icon
         self._attr_entity_registry_enabled_default = spec.enabled_default
         if spec.diagnostic:
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -175,6 +180,7 @@ class OwletSleepInProgressBinarySensor(
     """Whether the latest sleep session for a profile is still in progress."""
 
     _attr_device_class = BinarySensorDeviceClass.RUNNING
+    _attr_icon = "mdi:bed"
 
     def __init__(self, runtime: OwletRuntimeData, profile_id: str) -> None:
         super().__init__(runtime.cloud)
