@@ -59,7 +59,8 @@
           "native_video": "Enable native live video streaming (embedded TUTK helper)",
           "native_audio": "Enable native live stream audio (experimental)",
           "native_live_sensors": "Enable native live room sensors",
-          "runtime_package": "Upload Owlet app runtime package (.owletcam)"
+          "runtime_package": "Manual runtime package upload (.owletcam / Owlet app archive)",
+          "auto_prepare_native": "Automatically prepare native runtime (download + cache)"
         },
         "data_description": {
           "live_interval": "How often to poll the sock's REAL_TIME_VITALS property (15-3600 s, default 30).",
@@ -72,7 +73,8 @@
           "native_video": "Uses the embedded clean-room native helper with ThroughTek libraries extracted from an Owlet Android app you own (a private .owletcam package prepared with owlet-cam-prepare.pyz). Enables live video in this integration's camera entity, live snapshots and optional live room sensors. No proprietary files are included with this integration.",
           "native_audio": "Experimental incoming audio over the native stream (AAC-LC). Off by default for stability.",
           "native_live_sensors": "Exposes live camera room sensors (temperature, humidity, noise, brightness, Wi-Fi signal) while the native stream session is active.",
-          "runtime_package": "Optional: upload a .owletcam package prepared on a computer with owlet-cam-prepare.pyz from an Owlet Android app you legitimately obtained (choose the x86_64 or arm64-v8a ABI matching this host). After upload the helper is downloaded/verified and probed automatically."
+          "runtime_package": "Optional manual fallback: upload a .owletcam package or the Owlet app archive directly. Normally not needed because automatic preparation fetches and validates the runtime for you.",
+          "auto_prepare_native": "On first setup the integration downloads the pinned Owlet Dream 3.36.0 bundle from APKPure (about 230 MB), verifies the five ThroughTek library hashes, extracts and privately caches them under <config>/owlet_connect/native. On x86_64 it also downloads a pinned Debian qemu-aarch64 (SHA-256 verified) and runs the ARM64 helper under QEMU emulation. Later restarts and updates reuse the cache. Disable to skip automatic downloads and upload a package manually instead."
         }
       }
     },

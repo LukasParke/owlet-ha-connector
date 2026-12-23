@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.redact import async_redact_data
 
 from .const import (
+    CONF_AUTO_PREPARE_NATIVE,
     CONF_BACKFILL,
     CONF_BRIDGE_INTERVAL,
     CONF_BRIDGE_URL,
@@ -21,6 +22,7 @@ from .const import (
     CONF_NATIVE_SENSORS,
     CONF_NATIVE_VIDEO,
     CONF_REGION,
+    DEFAULT_AUTO_PREPARE_NATIVE,
     DEFAULT_BACKFILL,
     DEFAULT_BRIDGE_INTERVAL,
     DEFAULT_CLOUD_INTERVAL,
@@ -157,8 +159,21 @@ async def async_get_config_entry_diagnostics(
                 }
             )
 
+    from .native.acquire import EMULATED_RUNTIME_DIR, normalized_machine, qemu_cache_path
+
+    qemu_cached: bool | None = None
+    if runtime.native_root is not None:
+        qemu_path = qemu_cache_path(runtime.native_root)
+        qemu_cached = qemu_path.is_file()
     native_diag: dict[str, Any] = {
         "enabled": bool(runtime.native_managers),
+        "auto_prepare": runtime.auto_prepare_native,
+        "architecture": normalized_machine(),
+        "qemu_fallback_dir": EMULATED_RUNTIME_DIR
+        if normalized_machine() == "x86_64"
+        else None,
+        "qemu_cached": qemu_cached,
+        "acquire_error": runtime.native_acquire_error,
         "managers": [],
     }
     for profile_id, manager in runtime.native_managers.items():
@@ -287,6 +302,14 @@ async def async_get_config_entry_diagnostics(
                 entry.options.get(
                     CONF_NATIVE_SENSORS,
                     entry.data.get(CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS),
+                )
+            ),
+            "auto_prepare_native_effective": bool(
+                entry.options.get(
+                    CONF_AUTO_PREPARE_NATIVE,
+                    entry.data.get(
+                        CONF_AUTO_PREPARE_NATIVE, DEFAULT_AUTO_PREPARE_NATIVE
+                    ),
                 )
             ),
         },

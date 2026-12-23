@@ -39,13 +39,46 @@ Bionic files) is preserved inside each archive. These files are not stored in
 the integration source tree; they are downloaded at runtime from the
 `helper-0.9.4` release and verified against pinned SHA-256 checksums.
 
-## User-supplied proprietary material
+## User-supplied / automatically acquired proprietary material
 
 The integration does **not** distribute Owlet applications, ThroughTek/TUTK
-libraries, SDK license keys, or camera credentials. Users may prepare a private
-`.owletcam` package from an Owlet Android application they legitimately
-obtained; that package stays on their Home Assistant host and is never uploaded
-anywhere by this integration.
+libraries, SDK license keys, or camera credentials in this repository or in its
+release assets. To make native live video work without manual preparation, the
+integration itself downloads the pinned **Owlet Dream 3.36.0** application
+bundle from APKPure (a third-party mirror not affiliated with this project),
+verifies the five native libraries against a trusted SHA-256 library set, and
+extracts them plus the embedded SDK key into private local storage under
+`<config>/owlet_connect/native/`. The downloaded bundle is deleted after a
+successful probe; the extracted libraries and SDK key stay on the user's Home
+Assistant host and are never uploaded anywhere by this integration.
+
+Automatic acquisition only happens when the `auto_prepare_native` option is
+enabled (default on). Users can disable it or supply a package prepared from an
+Owlet Android application they legitimately obtained (via the
+`owlet-cam-prepare.pyz` utility from the `helper-0.9.4` release).
+
+## QEMU user-mode emulator (GPLv2, via Debian)
+
+On x86_64 hosts the integration downloads the Debian 13 `qemu-user` package
+(`qemu-user_10.0.13+ds-0+deb13u1_amd64.deb`) directly from the Debian mirror
+(deb.debian.org / ftp.debian.org), verifies its SHA-256 and the SHA-256 of the
+extracted `usr/bin/qemu-aarch64` binary, and caches that binary under
+`<config>/owlet_connect/native/runtime/aarch64-emulated/bin/qemu-aarch64`.
+QEMU is Copyright (c) 2003-2025 Fabrice Bellard and the QEMU Project developers
+and is licensed under GPLv2; the binary is not redistributed by this project.
+Source is available from Debian at
+https://deb.debian.org/debian/pool/main/q/qemu/ (package `qemu`,
+version `1:10.0.13+ds-0+deb13u1`).
+
+## APKPure
+
+Automatic runtime preparation requests the Owlet Dream version list and
+downloads the pinned 3.36.0 XAPK from APKPure (`api.pureapk.com`,
+`download.pureapk.com`). APKPure is a third-party service; its normal network
+metadata (including the requesting IP address and package name) is visible to
+it. This project is not affiliated with APKPure. If you do not want these
+requests, turn off **Automatically prepare native runtime** and upload/install
+the runtime package yourself.
 
 ## Home Assistant
 

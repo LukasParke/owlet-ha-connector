@@ -167,6 +167,10 @@ class OwletRuntimeData:
     bridge: "OwletBridgeCoordinator | None" = None
     # Native TUTK live streaming runtime managers, keyed by profile id.
     native_managers: dict[str, Any] = field(default_factory=dict)
+    native_root: Any = None
+    native_acquire_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    native_acquire_error: str | None = None
+    auto_prepare_native: bool = True
     # Backfill (long-term statistics) state.
     backfill_enabled: bool = True
     backfill_seen: dict[tuple[str, str], tuple[float, float, float]] = field(

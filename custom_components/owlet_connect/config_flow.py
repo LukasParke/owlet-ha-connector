@@ -23,6 +23,7 @@ from .api import (
 )
 from .ayla import OwletAylaClient
 from .const import (
+    CONF_AUTO_PREPARE_NATIVE,
     CONF_BACKFILL,
     CONF_BRIDGE_INTERVAL,
     CONF_BRIDGE_URL,
@@ -36,6 +37,7 @@ from .const import (
     CONF_NATIVE_VIDEO,
     CONF_REGION,
     CONF_RUNTIME_PACKAGE,
+    DEFAULT_AUTO_PREPARE_NATIVE,
     DEFAULT_BACKFILL,
     DEFAULT_BRIDGE_INTERVAL,
     DEFAULT_BRIDGE_URL,
@@ -333,6 +335,12 @@ class OwletConnectOptionsFlow(OptionsFlow):
                                 CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS
                             )
                         ),
+                        CONF_AUTO_PREPARE_NATIVE: bool(
+                            user_input.get(
+                                CONF_AUTO_PREPARE_NATIVE,
+                                DEFAULT_AUTO_PREPARE_NATIVE,
+                            )
+                        ),
                         CONF_BRIDGE_URL: bridge_url,
                         CONF_LIVE_STREAM_URL: live_stream_url,
                         CONF_BRIDGE_INTERVAL: int(
@@ -370,6 +378,15 @@ class OwletConnectOptionsFlow(OptionsFlow):
                     CONF_NATIVE_SENSORS,
                     default=bool(
                         _default(CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS)
+                    ),
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_AUTO_PREPARE_NATIVE,
+                    default=bool(
+                        _default(
+                            CONF_AUTO_PREPARE_NATIVE,
+                            DEFAULT_AUTO_PREPARE_NATIVE,
+                        )
                     ),
                 ): selector.BooleanSelector(),
                 vol.Optional(

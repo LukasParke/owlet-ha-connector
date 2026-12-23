@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from homeassistant import config_entries
 from homeassistant.components.camera import CameraEntityFeature
@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.owlet_connect.const import (
+    CONF_AUTO_PREPARE_NATIVE,
     CONF_BACKFILL,
     CONF_BRIDGE_INTERVAL,
     CONF_BRIDGE_URL,
@@ -102,10 +103,14 @@ def _make_entry(**kwargs) -> MockConfigEntry:
         CONF_ENABLE_AYLA: True,
     }
     data.update(kwargs.pop("data", {}))
+    options = dict(kwargs.pop("options", {}) or {})
+    # Tests never download the real runtime automatically unless they opt in.
+    options.setdefault(CONF_AUTO_PREPARE_NATIVE, False)
     return MockConfigEntry(
         domain=DOMAIN,
         title="Owlet (test@example.com)",
         data=data,
+        options=options,
         unique_id="prod:test@example.com",
         **kwargs,
     )
@@ -413,6 +418,7 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
             CONF_NATIVE_VIDEO: True,
             CONF_NATIVE_AUDIO: False,
             CONF_NATIVE_SENSORS: True,
+            CONF_AUTO_PREPARE_NATIVE: True,
             CONF_BRIDGE_URL: "",
             CONF_LIVE_STREAM_URL: "",
             CONF_BRIDGE_INTERVAL: 10,
@@ -430,6 +436,7 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
         CONF_NATIVE_VIDEO: True,
         CONF_NATIVE_AUDIO: False,
         CONF_NATIVE_SENSORS: True,
+        CONF_AUTO_PREPARE_NATIVE: True,
         CONF_BRIDGE_URL: "",
         CONF_LIVE_STREAM_URL: "",
         CONF_BRIDGE_INTERVAL: 10,
@@ -1668,9 +1675,15 @@ async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioc
     entry.add_to_hass(hass)
     _register_cloud(aioclient_mock)
 
-    with patch(
-        "custom_components.owlet_connect.OwletRuntimeManager", _FakeNativeManager
-    ) as manager_cls:
+    with (
+        patch(
+            "custom_components.owlet_connect.OwletRuntimeManager", _FakeNativeManager
+        ),
+        patch(
+            "custom_components.owlet_connect.native.acquire.async_ensure_qemu",
+            new=AsyncMock(),
+        ),
+    ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
@@ -1772,6 +1785,7 @@ async def test_options_flow_validates_urls_and_saves_bridge_settings(
         CONF_NATIVE_VIDEO: True,
         CONF_NATIVE_AUDIO: False,
         CONF_NATIVE_SENSORS: True,
+        CONF_AUTO_PREPARE_NATIVE: False,
         CONF_BRIDGE_URL: "ftp://not-http",
         CONF_LIVE_STREAM_URL: "not-a-url",
         CONF_BRIDGE_INTERVAL: 10,
@@ -1787,7 +1801,7 @@ async def test_options_flow_validates_urls_and_saves_bridge_settings(
         CONF_BRIDGE_URL: "invalid_bridge_url",
         CONF_LIVE_STREAM_URL: "invalid_live_stream_url",
     }
-    assert entry.options == {}
+    assert entry.options == {CONF_AUTO_PREPARE_NATIVE: False}
 
     good_input = {
         **bad_input,
@@ -1842,6 +1856,7 @@ async def test_options_flow_handles_runtime_package_upload(
         CONF_NATIVE_VIDEO: True,
         CONF_NATIVE_AUDIO: False,
         CONF_NATIVE_SENSORS: True,
+        CONF_AUTO_PREPARE_NATIVE: False,
         CONF_BRIDGE_URL: "",
         CONF_LIVE_STREAM_URL: "",
         CONF_BRIDGE_INTERVAL: 10,
@@ -1867,3 +1882,82 @@ async def test_options_flow_handles_runtime_package_upload(
     # The transient upload id is not persisted in the entry options.
     assert CONF_RUNTIME_PACKAGE not in entry.options
     assert entry.state is config_entries.ConfigEntryState.LOADED
+
+
+class _NotPreparedNativeManager(_FakeNativeManager):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.snapshot = _FakeNativeSnapshot(
+            proprietary_files_present=False,
+            status="not_prepared",
+            libraries_compatible=None,
+            application_status="not_uploaded",
+            stream_healthy=False,
+        )
+        self.stream_available = False
+        self.snapshot_available = False
+        self.frame_probe_available = False
+
+
+async def test_native_runtime_auto_prepare_scheduled_by_default(
+    hass: HomeAssistant, aioclient_mock
+):
+    _FakeNativeManager.created = []
+    entry = _make_entry(
+        data={CONF_ENABLE_AYLA: False},
+        options={CONF_ENABLE_CLIPS: False, CONF_AUTO_PREPARE_NATIVE: True},
+    )
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+
+    with (
+        patch(
+            "custom_components.owlet_connect.OwletRuntimeManager",
+            _NotPreparedNativeManager,
+        ),
+        patch(
+            "custom_components.owlet_connect.async_prepare_native_runtime",
+            new=AsyncMock(),
+        ) as prepare,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert len(_FakeNativeManager.created) == 1
+    prepare.assert_awaited_once()
+    args, kwargs = prepare.call_args
+    assert args[0] is hass
+    assert args[1] is entry.runtime_data
+    assert args[2] is _FakeNativeManager.created[0]
+    assert args[3] == "profile-1"
+    assert kwargs == {"allow_acquire": True}
+
+
+async def test_native_runtime_auto_prepare_can_be_disabled(
+    hass: HomeAssistant, aioclient_mock
+):
+    _FakeNativeManager.created = []
+    entry = _make_entry(
+        data={CONF_ENABLE_AYLA: False},
+        options={CONF_ENABLE_CLIPS: False, CONF_AUTO_PREPARE_NATIVE: False},
+    )
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+
+    with (
+        patch(
+            "custom_components.owlet_connect.OwletRuntimeManager",
+            _NotPreparedNativeManager,
+        ),
+        patch(
+            "custom_components.owlet_connect.async_prepare_native_runtime",
+            new=AsyncMock(),
+        ) as prepare,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    prepare.assert_not_awaited()
+    assert entry.runtime_data.auto_prepare_native is False
+    # No native package and auto-prepare off: no native entities are created.
+    assert hass.states.get("sensor.owlet_emma_native_video_status") is None

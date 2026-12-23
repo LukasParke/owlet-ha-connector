@@ -11,14 +11,14 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import OwletRuntimeData
 from .entity import profile_device_info
-from .native.manager import OwletRuntimeError
+from .native.acquire import async_prepare_runtime
 
 
 class OwletNativeProbeButton(ButtonEntity):
     """Prepare the native helper and probe the user-supplied TUTK libraries."""
 
     _attr_has_entity_name = True
-    _attr_name = "Run native runtime probe"
+    _attr_name = "Prepare native runtime"
     _attr_icon = "mdi:video-check-outline"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = False
@@ -40,11 +40,19 @@ class OwletNativeProbeButton(ButtonEntity):
         return True
 
     async def async_press(self) -> None:
+        if self.hass is None:
+            raise HomeAssistantError("Home Assistant is not available")
         try:
-            await self._manager.async_prepare_and_probe_libraries()
-        except Exception as err:  # noqa: BLE001 - OwletRuntimeError or OSError
+            await async_prepare_runtime(
+                self.hass,
+                self._runtime,
+                self._manager,
+                self._profile_id,
+                allow_acquire=True,
+            )
+        except Exception as err:  # noqa: BLE001 - acquisition or probe failure
             raise HomeAssistantError(
-                f"Native runtime probe failed: {err}"
+                f"Native runtime preparation failed: {err}"
             ) from err
 
 

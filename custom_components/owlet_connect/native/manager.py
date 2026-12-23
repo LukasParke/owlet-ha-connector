@@ -341,6 +341,16 @@ class OwletRuntimeManager:
 
         return remove
 
+    def notify_listeners(self) -> None:
+        """Notify listeners of a state change made outside the manager."""
+        self._notify_listeners()
+
+    def record_acquisition_error(self, code: str) -> None:
+        """Record an automatic runtime-acquisition failure (safe error code)."""
+        self.snapshot.last_error_code = code
+        self._set_status("error")
+        self._notify_listeners()
+
     async def async_refresh_proprietary_state(self) -> None:
         """Cache whether user-supplied material exists without entity-property I/O."""
         present = await self._hass.async_add_executor_job(

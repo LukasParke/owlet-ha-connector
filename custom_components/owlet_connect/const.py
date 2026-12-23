@@ -12,7 +12,7 @@ from dataclasses import dataclass
 DOMAIN = "owlet_connect"
 NAME = "Owlet Connect"
 MANUFACTURER = "Owlet"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 CONFIGURATION_URL = "https://owletcare.com"
 
@@ -31,6 +31,7 @@ CONF_BACKFILL = "backfill_statistics"
 CONF_NATIVE_VIDEO = "native_video"
 CONF_NATIVE_AUDIO = "native_audio"
 CONF_NATIVE_SENSORS = "native_live_sensors"
+CONF_AUTO_PREPARE_NATIVE = "auto_prepare_native"
 CONF_RUNTIME_PACKAGE = "runtime_package"
 
 DEFAULT_ENABLE_AYLA = True
@@ -42,6 +43,7 @@ DEFAULT_BACKFILL = True
 DEFAULT_NATIVE_VIDEO = True
 DEFAULT_NATIVE_AUDIO = False
 DEFAULT_NATIVE_SENSORS = True
+DEFAULT_AUTO_PREPARE_NATIVE = True
 DEFAULT_LIVE_INTERVAL = 30  # seconds
 # Owlet's cloud room-environment history is hourly; a 5-minute poll picks up
 # every new hourly point promptly without hammering the API.

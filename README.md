@@ -104,7 +104,8 @@ Options (configurable later from the integration's **Configure** button):
 | Enable native live video streaming (embedded TUTK helper) | on | Use the embedded native runtime for live video/snapshots/live sensors once a `.owletcam` package is uploaded. |
 | Enable native live stream audio (experimental) | off | Incoming AAC-LC audio over the native stream. |
 | Enable native live room sensors | on | Expose the helper's live room sensors while the native stream is active. |
-| Upload Owlet app runtime package (.owletcam) | – | Upload a private `.owletcam` package prepared on a computer (see below). Stored privately under `<config>/owlet_connect/native/uploads`; ingested and probed automatically after saving. |
+| Automatically prepare native runtime (download + cache) | on | On first setup downloads the pinned Owlet Dream 3.36.0 bundle from APKPure (~230 MB), validates the ThroughTek library hashes, extracts/caches them privately, provisions `qemu-aarch64` on x86_64 hosts and downloads the helper from the `helper-0.9.4` release. Later restarts/updates reuse the cache. |
+| Manual runtime package upload (.owletcam / Owlet app archive) | – | Optional manual fallback. Stored privately under `<config>/owlet_connect/native/uploads`; ingested and probed automatically after saving. Normally not needed with automatic preparation. |
 | Live video bridge URL (Owlet-To-Rtsp) | – | Optional bridge base URL (`http://host:8088`) for live RTSP + live room sensors instead of / in addition to the native runtime. |
 | Live stream URL override | – | Optional explicit RTSP/HLS URL for live video (`{dsn}` placeholder supported). Overrides the bridge stream URL. |
 | Bridge live sensor interval | `10` s | Poll interval for bridge `/api/vitals` live sensors (3–300 s). |
@@ -112,51 +113,50 @@ Options (configurable later from the integration's **Configure** button):
 | Live telemetry interval | `30` s | Poll interval for Ayla (`REAL_TIME_VITALS`). |
 | Cloud summary interval | `300` s | Poll interval for Owlet REST (insights, sleep window/sessions, clips; 15–3600 s). Static account resources are refreshed at most every 30 min; when the profile clips list is empty the heavier clip fallbacks are probed at most every 30 min. |
 
-### Native live video streaming (embedded, no external bridge)
+### Native live video streaming (embedded, fully automatic + cached)
 
 Live video from an Owlet camera uses ThroughTek/Kalay (TUTK) P2P, which needs
 proprietary native libraries. **This integration includes the full native
 runtime logic** (adapted from the MIT-licensed `ohlsont/ha-owlet-cam` v0.9.4
-project, see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)): it downloads
-the pinned clean-room helper for the host architecture, verifies it against
-pinned checksums, runs it as an isolated child process with a minimal bundled
-Bionic runtime, and turns its H.264 output into a loopback MPEG-TS stream that
-Home Assistant's own camera/stream components play. No Owlet or ThroughTek
-proprietary files are distributed with this integration.
+project, see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)) and performs
+**all preparation itself — no desktop tools, uploads, or manual steps are
+needed**:
 
-Because the ThroughTek libraries are proprietary, you must supply them from an
-Owlet Android app you legitimately obtained, packed into a private
-`.owletcam` file. This is done once on a desktop computer (not in Home
-Assistant):
-
-1. Download `owlet-cam-prepare.pyz` (and `checksums.txt`) from the
+1. On first setup, the integration fetches the pinned **Owlet Dream 3.36.0**
+   bundle from APKPure (third-party mirror, ~228 MB), extracts the five
+   ThroughTek libraries + SDK key, and checks every library against a trusted
+   SHA-256 record (fail closed if the bundle changed).
+2. The validated libraries and SDK key are cached **privately** under
+   `<config>/owlet_connect/native/extracted/`; the downloaded bundle is deleted
+   after a successful probe. No proprietary Owlet/ThroughTek files are ever
+   published in this repository or its releases.
+3. On **x86_64** hosts the integration additionally downloads the pinned
+   Debian 13 `qemu-user` package (~71 MB), extracts `usr/bin/qemu-aarch64`
+   and verifies its SHA-256 against the pinned value, then caches it at
+   `<config>/owlet_connect/native/runtime/aarch64-emulated/bin/qemu-aarch64`.
+   The clean-room ARM64 helper and ARM64 libraries run under QEMU user-mode
+   emulation. On **aarch64** hosts the native ARM64 helper runs directly.
+4. The clean-room helper binaries (MIT) are downloaded from this repository's
    [`helper-0.9.4` release](https://github.com/LukasParke/owlet-ha-connector/releases/tag/helper-0.9.4)
-   (a verbatim copy of the `ohlsont/ha-owlet-cam` v0.9.4 preparer, MIT).
-2. Prepare the package for your Home Assistant host architecture (the
-   container is `x86_64` on amd64, `arm64-v8a` on aarch64):
-   - From an Owlet Dream application archive that contains your ABI
-     (`.apk/.apkm/.xapk/.zip`):
-     `python3 owlet-cam-prepare.pyz archive dream.apkm owlet.owletcam --abi x86_64`
-     (omit `--abi` on aarch64; use `--abi x86_64` on an amd64 host).
-   - Or export the app from an authorized Android device/emulator over ADB:
-     `python3 owlet-cam-prepare.pyz adb owlet.owletcam` (add
-     `--abi x86_64` for an x86-64 emulator).
-   - On aarch64 hosts without an APK archive, APKPure download is also
-     supported: `python3 owlet-cam-prepare.pyz apkpure owlet.owletcam`.
-   - On amd64 hosts without x86-64 libraries, an existing QEMU fallback at
-     `<config>/owlet_connect/native/runtime/aarch64-emulated` (containing
-     `bin/qemu-aarch64` and the ARM64 helper/files; see the upstream project's
-     documentation) is recognised automatically.
-3. In Home Assistant: **Settings → Devices & services → Owlet Connect →
-   Configure**, upload the `.owletcam` file in **Upload Owlet app runtime
-   package** and submit. The entry reloads, downloads the helper for your
-   architecture from the `helper-0.9.4` release (checksum-verified), extracts
-   the libraries, runs the safety probe and marks the native runtime `ready`
-   automatically.
-4. Watch `sensor.owlet_<name>_native_video_status` (diagnostic) become
-   `ready`; the camera entity then streams live video. If you prefer to run the
-   probe manually, enable the disabled-by-default diagnostic button **Run
-   native runtime probe** and press it.
+   (checksum + manifest verified) and cached under
+   `<config>/owlet_connect/native/runtime/`.
+5. The runtime is probed automatically; watch
+   `sensor.owlet_<name>_native_video_status` become `ready`. The camera entity
+   then streams live video and native live room sensors start updating while
+   streaming. The first preparation takes a couple of minutes (mostly
+   downloads); every later restart or integration update is served from the
+   on-disk cache in well under a second.
+
+No manual preparation is required. If the automatic download fails (e.g. no
+internet or APKPure/Debian mirror unavailable), diagnostics show the safe error
+code (`runtime_source_unavailable`, `runtime_download_failed`,
+`invalid_qemu_runtime`, `qemu_download_failed`, `library_incompatible`, …)
+under `native.acquire_error` / `native.managers[].last_error_code`. Enable and
+press the diagnostic button **Prepare native runtime** to retry at any time.
+You can also turn off **Automatically prepare native runtime** and use the
+**Manual runtime package upload** option with a `.owletcam` package built by
+`owlet-cam-prepare.pyz` from the `helper-0.9.4` release (for example from a
+Dream app archive containing x86_64 libraries).
 
 Notes:
 
@@ -169,10 +169,11 @@ Notes:
   humidity, noise, brightness and Wi-Fi RSSI from the video frame info and
   camera telemetry); values are retained afterwards.
 * Audio is opt-in and experimental (AAC-LC, 8 kHz mono).
-* If the probe fails, diagnostics show the safe error code (`missing_apk`,
-  `library_incompatible`, `library_probe_failed`, `runtime_download_failed`,
-  …) under `native.managers[].last_error_code`; the helper archive and the
-  uploaded package are validated before execution.
+* The cached runtime lives in `<config>/owlet_connect/native/` (QEMU ~17 MB,
+  helper ~3 MB, extracted libraries ~8 MB, SDK key mode 0600). It is preserved
+  across HACS updates and restarts. No re-download occurs once ready.
+* Automatic preparation contacts APKPure and (on x86_64) the Debian mirror
+  once; disable `auto_prepare_native` if you do not want those requests.
 
 ### Regions
 
@@ -300,15 +301,17 @@ flowing. On Smart Sock 3 / Dream Sock the response contains `REAL_TIME_VITALS`
 ### 5. Native live streaming runtime
 
 ```
-Owlet app archive (user-owned) --owlet-cam-prepare.pyz--> owlet.owletcam
-   (5 ThroughTek .so libraries + SDK key + manifest; private, never uploaded)
-
-HA integration (native/ package, adapted from ha-owlet-cam MIT):
+HA integration (native/ package, adapted from ha-owlet-cam MIT + acquire.py):
+  GET api.pureapk.com ... (x-abis list) -> XAPK URL for Owlet Dream 3.36.0
+      -> download once, extract arm64-v8a libs + SDK key, verify pinned SHA-256
+         library set, stage for the runtime manager, cache in extracted/
+  GET deb.debian.org qemu-user_10.0.13+ds-0+deb13u1_amd64.deb   (x86_64 only)
+      -> verify deb SHA-256, extract usr/bin/qemu-aarch64, verify pinned SHA-256
   GET .../releases/download/helper-0.9.4/checksums.txt + owlet-cam-helper-<arch>.tar.gz
       -> checksum + manifest verified, installed under <config>/owlet_connect/native/runtime
   GET https://camera-kms{env}.owletdata.com/kms/{dsn}  (raw Firebase ID token)
       -> tutkid / authKey / password  (Firestore discovery fallback for serial aliases)
-  runs: runtime/bin/linker64 bin/stream_capture  (isolated child, configurable)
+  runs: runtime/bin/linker64 bin/stream_capture  (or qemu-aarch64 -E ... on x86_64)
       secret JSON payload over stdin only; H.264 on stdout; optional audio/sensor pipes
   H264LoopbackServer -> http://127.0.0.1:<ephemeral>/owlet-cam.ts  (MPEG-TS, loopback only)
   camera entity stream_source() -> loopback URL -> Home Assistant stream/camera
@@ -319,7 +322,8 @@ The vendored runtime also provides bounded probes (`probe_libraries`,
 `frame_probe`), runtime status/diagnostics, automatic reconnect with backoff,
 idle disconnect and cleanup that scrubs the SDK key from memory. The helper
 binaries are downloaded at runtime from this repository's `helper-0.9.4`
-release (no binaries are stored in the integration source tree).
+release (no binaries are stored in the integration source tree); the Owlet
+bundle and QEMU package are fetched once and cached locally.
 
 ### 6. Statistics backfill and polling
 
@@ -541,15 +545,17 @@ decoder; the integration adds no extra Python requirements.
   the Owlet app and check the retention/subscription shown there. Note that a
   clip newer than the last cloud poll appears after the next refresh (default
   15 min).
-* **Live video needs a user-supplied runtime package.** The integration
-  contains the full native runtime logic, but ThroughTek's TUTK libraries are
-  proprietary and cannot be redistributed. You supply them as a `.owletcam`
-  package prepared from an Owlet app you own (see Native live video streaming
-  above). Supported host architectures: `x86_64` and `aarch64` (QEMU fallback
-  for ARM64 libraries on amd64 is recognised if provisioned as described by
-  the upstream project). If no runtime package is provided (or the probe
-  fails), the camera entity falls back to an explicit `live_stream_url`, an
-  Owlet-To-Rtsp bridge, and finally Owlet's **recorded clips**.
+* **Live video runtime is acquired and cached automatically.** ThroughTek's
+  TUTK libraries are proprietary and cannot be redistributed in this public
+  release, so on first setup the integration downloads the pinned Owlet Dream
+  3.36.0 bundle from APKPure, verifies the library hashes, extracts/caches
+  them privately, provisions `qemu-aarch64` on x86_64 and downloads the MIT
+  helper from the `helper-0.9.4` release. Once ready, everything is served
+  from the on-disk cache. If automatic preparation is disabled and no package
+  is supplied (or the probe fails), the camera entity falls back to an explicit
+  `live_stream_url`, an Owlet-To-Rtsp bridge, and finally Owlet's **recorded
+  clips**. Supported host architectures: `x86_64` (QEMU emulation of ARM64
+  libraries) and `aarch64` (native).
 * **Cloud room-environment history is hourly.** Polling faster does not create
   finer cloud data; backfill imports the hourly/daily cloud history, while
   fine-interval readings come from the native live sensors or the bridge.
@@ -661,7 +667,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 113 tests
+pytest                                 # 122 tests
 ```
 
 Layout:
@@ -681,7 +687,7 @@ custom_components/owlet_connect/
   camera.py          camera entity: native live -> URL -> bridge -> clip fallback
   bridge.py          optional Owlet-To-Rtsp bridge client + live sensor coordinator
   statistics_backfill.py  recorder statistics backfill (env hourly/daily + sleep)
-  button.py          "Run native runtime probe" diagnostic button
+  button.py          "Prepare native runtime" diagnostic button (retry auto-prepare)
   native/            vendored native TUTK runtime (ha-owlet-cam v0.9.4, MIT):
                      helper downloader, APK/.owletcam extraction, ELF checks,
                      helper process runner, H.264 loopback MPEG-TS server,

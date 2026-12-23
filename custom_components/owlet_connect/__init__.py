@@ -35,6 +35,7 @@ from .aws import OwletAwsClient
 from .ayla import OwletAylaClient
 from .bridge import OwletBridgeCoordinator, normalize_bridge_url
 from .const import (
+    CONF_AUTO_PREPARE_NATIVE,
     CONF_BACKFILL,
     CONF_BRIDGE_URL,
     CONF_ENABLE_AYLA,
@@ -44,6 +45,7 @@ from .const import (
     CONF_NATIVE_SENSORS,
     CONF_NATIVE_VIDEO,
     CONF_REGION,
+    DEFAULT_AUTO_PREPARE_NATIVE,
     DEFAULT_BACKFILL,
     DEFAULT_BRIDGE_URL,
     DEFAULT_ENABLE_AYLA,
@@ -61,6 +63,7 @@ from .coordinator import (
     OwletRuntimeData,
 )
 from .entity import account_device_info
+from .native.acquire import async_prepare_runtime as async_prepare_native_runtime
 from .native.cloud import NativeCloudAdapter
 from .native.manager import OwletRuntimeManager
 from .statistics_backfill import async_backfill_runtime
@@ -76,12 +79,22 @@ PLATFORMS: list[Platform] = [
 ]
 
 
-async def _async_probe_native_runtime(
-    manager: OwletRuntimeManager, profile_id: str
+async def _async_prepare_native_runtime(
+    hass: HomeAssistant,
+    runtime: OwletRuntimeData,
+    manager: OwletRuntimeManager,
+    profile_id: str,
+    allow_acquire: bool,
 ) -> None:
-    """Prepare the helper and probe/extract the native runtime in background."""
+    """Acquire (if needed), prepare and probe the native runtime in background."""
     try:
-        await manager.async_prepare_and_probe_libraries()
+        await async_prepare_native_runtime(
+            hass,
+            runtime,
+            manager,
+            profile_id,
+            allow_acquire=allow_acquire,
+        )
     except Exception as err:  # noqa: BLE001 - native video is optional
         _LOGGER.warning(
             "Native video runtime preparation failed for profile %s: %s",
@@ -218,8 +231,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entry.data.get(CONF_NATIVE_VIDEO, DEFAULT_NATIVE_VIDEO),
         )
     )
+    runtime.auto_prepare_native = bool(
+        entry.options.get(
+            CONF_AUTO_PREPARE_NATIVE,
+            entry.data.get(CONF_AUTO_PREPARE_NATIVE, DEFAULT_AUTO_PREPARE_NATIVE),
+        )
+    )
     if native_enabled and cloud.data is not None:
         native_root = Path(hass.config.path("owlet_connect")) / "native"
+        runtime.native_root = native_root
         adapter = NativeCloudAdapter(client, session)
         enable_audio = bool(
             entry.options.get(
@@ -270,18 +290,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # If a runtime package is already present, prepare/probe the native runtime
-    # automatically in the background (helper download + library checks).
+    # Prepare/probe the native runtime automatically in the background. When no
+    # package has been staged yet and auto-prepare is enabled, the integration
+    # downloads the pinned Owlet Dream bundle from APKPure, verifies the
+    # ThroughTek library hashes, caches the extracted libraries (and qemu-aarch64
+    # on x86_64) privately and then probes the helper - no manual prep needed.
+    scheduled_managers: set[int] = set()
     for profile_id, manager in runtime.native_managers.items():
+        if id(manager) in scheduled_managers:
+            continue
         try:
             present = manager.snapshot.proprietary_files_present
         except Exception:  # noqa: BLE001
             present = False
-        if present:
-            hass.async_create_background_task(
-                _async_probe_native_runtime(manager, profile_id),
-                f"owlet_connect_native_probe_{entry.entry_id}_{profile_id}",
-            )
+        if not present and not runtime.auto_prepare_native:
+            continue
+        scheduled_managers.add(id(manager))
+        hass.async_create_background_task(
+            _async_prepare_native_runtime(
+                hass,
+                runtime,
+                manager,
+                profile_id,
+                allow_acquire=runtime.auto_prepare_native,
+            ),
+            f"owlet_connect_native_prepare_{entry.entry_id}_{profile_id}",
+        )
 
     # Backfill long-term statistics from Owlet's hourly/daily history once the
     # sensor entities exist, and again after every successful cloud refresh
