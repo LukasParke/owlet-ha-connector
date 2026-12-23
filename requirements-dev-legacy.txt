@@ -104,7 +104,7 @@ python-slugify==8.0.4
 PyTurboJPEG==1.7.5
 pytz==2026.6
 PyYAML==6.0.2
-requests==2.32.3
+requests==2.33.0
 requests-mock==1.12.1
 respx==0.21.1
 s3transfer==0.19.5
