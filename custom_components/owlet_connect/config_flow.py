@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Mapping
 
 import voluptuous as vol
@@ -10,7 +11,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -22,18 +23,35 @@ from .api import (
 )
 from .ayla import OwletAylaClient
 from .const import (
+    CONF_BACKFILL,
+    CONF_BRIDGE_INTERVAL,
+    CONF_BRIDGE_URL,
     CONF_CLOUD_INTERVAL,
     CONF_ENABLE_AYLA,
     CONF_ENABLE_CLIPS,
     CONF_LIVE_INTERVAL,
+    CONF_LIVE_STREAM_URL,
+    CONF_NATIVE_AUDIO,
+    CONF_NATIVE_SENSORS,
+    CONF_NATIVE_VIDEO,
     CONF_REGION,
+    CONF_RUNTIME_PACKAGE,
+    DEFAULT_BACKFILL,
+    DEFAULT_BRIDGE_INTERVAL,
+    DEFAULT_BRIDGE_URL,
     DEFAULT_CLOUD_INTERVAL,
     DEFAULT_ENABLE_AYLA,
     DEFAULT_ENABLE_CLIPS,
     DEFAULT_LIVE_INTERVAL,
+    DEFAULT_LIVE_STREAM_URL,
+    DEFAULT_NATIVE_AUDIO,
+    DEFAULT_NATIVE_SENSORS,
+    DEFAULT_NATIVE_VIDEO,
     DOMAIN,
     ENVIRONMENTS,
+    MAX_BRIDGE_INTERVAL,
     MAX_UPDATE_INTERVAL,
+    MIN_BRIDGE_INTERVAL,
     MIN_UPDATE_INTERVAL,
     REGION_LABELS,
     REGION_PROD,
@@ -252,39 +270,144 @@ class OwletConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
 
+def _store_runtime_package(hass: HomeAssistant, file_id: str) -> None:
+    """Persist one file-selector upload into the private native runtime dir."""
+    from homeassistant.components.file_upload import process_uploaded_file
+
+    from .native.upload import store_uploaded_path
+
+    uploads = Path(hass.config.path("owlet_connect")) / "native" / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    with process_uploaded_file(hass, file_id) as source:
+        store_uploaded_path(source, uploads)
+
+
 class OwletConnectOptionsFlow(OptionsFlow):
-    """Options for Owlet Connect (polling intervals and live telemetry)."""
+    """Options for Owlet Connect (polling, clips, live stream, backfill)."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         entry = self.config_entry
-        if user_input is not None:
-            return self.async_create_entry(
-                data={
-                    CONF_ENABLE_AYLA: bool(user_input[CONF_ENABLE_AYLA]),
-                    CONF_ENABLE_CLIPS: bool(user_input[CONF_ENABLE_CLIPS]),
-                    CONF_LIVE_INTERVAL: int(user_input[CONF_LIVE_INTERVAL]),
-                    CONF_CLOUD_INTERVAL: int(user_input[CONF_CLOUD_INTERVAL]),
-                }
-            )
-
         options = entry.options
+
+        def _default(key: str, fallback: Any) -> Any:
+            if user_input is not None and key in user_input:
+                return user_input[key]
+            return options.get(key, entry.data.get(key, fallback))
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            bridge_url = str(user_input.get(CONF_BRIDGE_URL, "") or "").strip()
+            bridge_url = bridge_url.rstrip("/")
+            live_stream_url = str(user_input.get(CONF_LIVE_STREAM_URL, "") or "").strip()
+            if bridge_url and not bridge_url.startswith(("http://", "https://")):
+                errors[CONF_BRIDGE_URL] = "invalid_bridge_url"
+            if live_stream_url and "://" not in live_stream_url:
+                errors[CONF_LIVE_STREAM_URL] = "invalid_live_stream_url"
+            if not errors:
+                file_id = user_input.get(CONF_RUNTIME_PACKAGE)
+                if isinstance(file_id, str) and file_id.strip():
+                    try:
+                        await self.hass.async_add_executor_job(
+                            _store_runtime_package, self.hass, file_id.strip()
+                        )
+                    except Exception as err:  # noqa: BLE001 - invalid upload
+                        _LOGGER.warning(
+                            "Native runtime package upload failed: %s", err
+                        )
+                        errors["base"] = "invalid_runtime_package"
+            if not errors:
+                return self.async_create_entry(
+                    data={
+                        CONF_ENABLE_AYLA: bool(user_input[CONF_ENABLE_AYLA]),
+                        CONF_ENABLE_CLIPS: bool(user_input[CONF_ENABLE_CLIPS]),
+                        CONF_NATIVE_VIDEO: bool(
+                            user_input.get(CONF_NATIVE_VIDEO, DEFAULT_NATIVE_VIDEO)
+                        ),
+                        CONF_NATIVE_AUDIO: bool(
+                            user_input.get(CONF_NATIVE_AUDIO, DEFAULT_NATIVE_AUDIO)
+                        ),
+                        CONF_NATIVE_SENSORS: bool(
+                            user_input.get(
+                                CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS
+                            )
+                        ),
+                        CONF_BRIDGE_URL: bridge_url,
+                        CONF_LIVE_STREAM_URL: live_stream_url,
+                        CONF_BRIDGE_INTERVAL: int(
+                            user_input.get(
+                                CONF_BRIDGE_INTERVAL, DEFAULT_BRIDGE_INTERVAL
+                            )
+                        ),
+                        CONF_BACKFILL: bool(
+                            user_input.get(CONF_BACKFILL, DEFAULT_BACKFILL)
+                        ),
+                        CONF_LIVE_INTERVAL: int(user_input[CONF_LIVE_INTERVAL]),
+                        CONF_CLOUD_INTERVAL: int(user_input[CONF_CLOUD_INTERVAL]),
+                    }
+                )
+
         schema = vol.Schema(
             {
                 vol.Required(
                     CONF_ENABLE_AYLA,
-                    default=options.get(
-                        CONF_ENABLE_AYLA,
-                        entry.data.get(CONF_ENABLE_AYLA, DEFAULT_ENABLE_AYLA),
-                    ),
+                    default=_default(CONF_ENABLE_AYLA, DEFAULT_ENABLE_AYLA),
                 ): selector.BooleanSelector(),
                 vol.Required(
                     CONF_ENABLE_CLIPS,
-                    default=options.get(
-                        CONF_ENABLE_CLIPS,
-                        entry.data.get(CONF_ENABLE_CLIPS, DEFAULT_ENABLE_CLIPS),
+                    default=_default(CONF_ENABLE_CLIPS, DEFAULT_ENABLE_CLIPS),
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_NATIVE_VIDEO,
+                    default=bool(_default(CONF_NATIVE_VIDEO, DEFAULT_NATIVE_VIDEO)),
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_NATIVE_AUDIO,
+                    default=bool(_default(CONF_NATIVE_AUDIO, DEFAULT_NATIVE_AUDIO)),
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_NATIVE_SENSORS,
+                    default=bool(
+                        _default(CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS)
                     ),
+                ): selector.BooleanSelector(),
+                vol.Optional(
+                    CONF_RUNTIME_PACKAGE,
+                ): selector.FileSelector(
+                    selector.FileSelectorConfig(
+                        accept=".owletcam,.apk,.apkm,.xapk,.zip"
+                    )
+                ),
+                vol.Optional(
+                    CONF_BRIDGE_URL,
+                    default=str(
+                        _default(CONF_BRIDGE_URL, DEFAULT_BRIDGE_URL) or ""
+                    ),
+                ): selector.TextSelector(
+                    selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
+                ),
+                vol.Optional(
+                    CONF_LIVE_STREAM_URL,
+                    default=str(
+                        _default(CONF_LIVE_STREAM_URL, DEFAULT_LIVE_STREAM_URL) or ""
+                    ),
+                ): selector.TextSelector(
+                    selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
+                ),
+                vol.Required(
+                    CONF_BRIDGE_INTERVAL,
+                    default=_int_or(
+                        _default(CONF_BRIDGE_INTERVAL, DEFAULT_BRIDGE_INTERVAL),
+                        DEFAULT_BRIDGE_INTERVAL,
+                    ),
+                ): vol.All(
+                    vol.Coerce(int),
+                    vol.Range(min=MIN_BRIDGE_INTERVAL, max=MAX_BRIDGE_INTERVAL),
+                ),
+                vol.Required(
+                    CONF_BACKFILL,
+                    default=bool(_default(CONF_BACKFILL, DEFAULT_BACKFILL)),
                 ): selector.BooleanSelector(),
                 vol.Required(
                     CONF_LIVE_INTERVAL,
@@ -306,4 +429,6 @@ class OwletConnectOptionsFlow(OptionsFlow):
                 ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(
+            step_id="init", data_schema=schema, errors=errors
+        )

@@ -9,7 +9,27 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.redact import async_redact_data
 
-from .const import CONF_ENABLE_AYLA, CONF_ENABLE_CLIPS, CONF_REGION
+from .const import (
+    CONF_BACKFILL,
+    CONF_BRIDGE_INTERVAL,
+    CONF_BRIDGE_URL,
+    CONF_CLOUD_INTERVAL,
+    CONF_ENABLE_AYLA,
+    CONF_ENABLE_CLIPS,
+    CONF_LIVE_STREAM_URL,
+    CONF_NATIVE_AUDIO,
+    CONF_NATIVE_SENSORS,
+    CONF_NATIVE_VIDEO,
+    CONF_REGION,
+    DEFAULT_BACKFILL,
+    DEFAULT_BRIDGE_INTERVAL,
+    DEFAULT_CLOUD_INTERVAL,
+    DEFAULT_LIVE_STREAM_URL,
+    DEFAULT_BRIDGE_URL,
+    DEFAULT_NATIVE_AUDIO,
+    DEFAULT_NATIVE_SENSORS,
+    DEFAULT_NATIVE_VIDEO,
+)
 from .coordinator import OwletRuntimeData
 
 TO_REDACT = {
@@ -31,6 +51,21 @@ _DEVICE_KEYS = (
     "lan_enabled",
     "oem",
 )
+
+
+def _redact_url(value: Any) -> str | None:
+    """Hide credentials embedded in a URL (scheme://user:pass@host/...)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if "://" not in text:
+        return text
+    scheme, rest = text.split("://", 1)
+    if "@" in rest.split("/", 1)[0]:
+        host_part = rest.split("@", 1)[1]
+    else:
+        host_part = rest
+    return f"{scheme}://{host_part}"
 
 
 def _jsonable(value: Any) -> Any:
@@ -122,6 +157,77 @@ async def async_get_config_entry_diagnostics(
                 }
             )
 
+    native_diag: dict[str, Any] = {
+        "enabled": bool(runtime.native_managers),
+        "managers": [],
+    }
+    for profile_id, manager in runtime.native_managers.items():
+        snap = manager.snapshot
+        native_diag["managers"].append(
+            {
+                "profile_id": profile_id,
+                "status": snap.status,
+                "helper_version": snap.helper_version,
+                "detected_apk_version": snap.detected_apk_version,
+                "libraries_compatible": snap.libraries_compatible,
+                "last_error_code": snap.last_error_code,
+                "application_status": snap.application_status,
+                "proprietary_files_present": snap.proprietary_files_present,
+                "stream_available": manager.stream_available,
+                "stream_status": snap.stream_status,
+                "stream_healthy": snap.stream_healthy,
+                "stream_active": snap.stream_active,
+                "stream_frames": snap.stream_frames,
+                "stream_reconnect_count": snap.stream_reconnect_count,
+                "audio_status": snap.audio_status,
+                "local_sensors_enabled": manager.local_sensors_enabled,
+                "sensors": {
+                    "temperature": snap.temperature,
+                    "humidity": snap.humidity,
+                    "sound_level": snap.sound_level,
+                    "illuminance": snap.illuminance,
+                    "wifi_signal": snap.wifi_signal,
+                },
+                "last_sensor_update_at": _jsonable(snap.last_sensor_update_at),
+            }
+        )
+
+    bridge_diag: dict[str, Any] = {"enabled": runtime.bridge is not None}
+    if runtime.bridge is not None:
+        bridge = runtime.bridge
+        bridge_data = bridge.data
+        bridge_diag.update(
+            {
+                "url": _redact_url(bridge.base_url),
+                "last_update_success": bridge.last_update_success,
+                "rtsp_port": bridge_data.rtsp_port if bridge_data else None,
+                "cameras": _jsonable(
+                    [
+                        {
+                            "name": camera.get("name"),
+                            "camera_dsn": camera.get("camera_dsn"),
+                            "stream_up": camera.get("stream_up"),
+                            "codec": camera.get("codec"),
+                            "have_key": camera.get("have_key"),
+                        }
+                        for camera in (bridge_data.cameras if bridge_data else [])
+                    ]
+                ),
+                "vitals": _jsonable(
+                    {
+                        name: {
+                            "ts": item.get("ts"),
+                            "sensors": item.get("sensors"),
+                        }
+                        for name, item in (
+                            bridge_data.vitals.items() if bridge_data else []
+                        )
+                    }
+                ),
+                "error": bridge_data.error if bridge_data else None,
+            }
+        )
+
     return {
         "entry": {
             "data": async_redact_data(
@@ -141,10 +247,61 @@ async def async_get_config_entry_diagnostics(
                     entry.data.get(CONF_ENABLE_CLIPS, True),
                 )
             ),
+            "bridge_url_effective": _redact_url(
+                entry.options.get(
+                    CONF_BRIDGE_URL,
+                    entry.data.get(CONF_BRIDGE_URL, DEFAULT_BRIDGE_URL),
+                )
+            ),
+            "live_stream_url_effective": _redact_url(
+                entry.options.get(
+                    CONF_LIVE_STREAM_URL,
+                    entry.data.get(CONF_LIVE_STREAM_URL, DEFAULT_LIVE_STREAM_URL),
+                )
+            ),
+            "bridge_interval_effective": entry.options.get(
+                CONF_BRIDGE_INTERVAL, DEFAULT_BRIDGE_INTERVAL
+            ),
+            "cloud_interval_effective": entry.options.get(
+                CONF_CLOUD_INTERVAL, DEFAULT_CLOUD_INTERVAL
+            ),
+            "backfill_effective": bool(
+                entry.options.get(
+                    CONF_BACKFILL,
+                    entry.data.get(CONF_BACKFILL, DEFAULT_BACKFILL),
+                )
+            ),
+            "native_video_effective": bool(
+                entry.options.get(
+                    CONF_NATIVE_VIDEO,
+                    entry.data.get(CONF_NATIVE_VIDEO, DEFAULT_NATIVE_VIDEO),
+                )
+            ),
+            "native_audio_effective": bool(
+                entry.options.get(
+                    CONF_NATIVE_AUDIO,
+                    entry.data.get(CONF_NATIVE_AUDIO, DEFAULT_NATIVE_AUDIO),
+                )
+            ),
+            "native_live_sensors_effective": bool(
+                entry.options.get(
+                    CONF_NATIVE_SENSORS,
+                    entry.data.get(CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS),
+                )
+            ),
         },
         "cloud": cloud_diag,
         "ayla": ayla_diag,
         "aws": {
             "enabled": runtime.aws is not None,
+        },
+        "bridge": bridge_diag,
+        "native": native_diag,
+        "live_stream": {
+            "url_configured": bool(runtime.live_stream_url),
+        },
+        "backfill": {
+            "enabled": runtime.backfill_enabled,
+            "imported_points": len(runtime.backfill_seen),
         },
     }

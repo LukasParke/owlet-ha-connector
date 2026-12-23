@@ -6,6 +6,8 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from unittest.mock import patch
+
 from homeassistant import config_entries
 from homeassistant.components.camera import CameraEntityFeature
 from homeassistant.const import CONF_PASSWORD, UnitOfTemperature
@@ -15,12 +17,21 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.owlet_connect.const import (
+    CONF_BACKFILL,
+    CONF_BRIDGE_INTERVAL,
+    CONF_BRIDGE_URL,
     CONF_CLOUD_INTERVAL,
     CONF_ENABLE_AYLA,
     CONF_ENABLE_CLIPS,
     CONF_LIVE_INTERVAL,
+    CONF_LIVE_STREAM_URL,
+    CONF_NATIVE_AUDIO,
+    CONF_NATIVE_SENSORS,
+    CONF_NATIVE_VIDEO,
     CONF_REGION,
+    CONF_RUNTIME_PACKAGE,
     DOMAIN,
+    RESOURCE_REFRESH_SECONDS,
 )
 from custom_components.owlet_connect.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -44,6 +55,10 @@ from .conftest import (
 from .helpers import (
     ACCOUNT_CLIPS_URL,
     ACCOUNT_URL,
+    BRIDGE_CAMERAS_URL,
+    BRIDGE_JPEG,
+    BRIDGE_URL,
+    BRIDGE_VITALS_URL,
     AYLA_ACTIVATE_RE,
     AYLA_DEVICES_URL,
     CLIPS_RE,
@@ -395,6 +410,13 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
         user_input={
             CONF_ENABLE_AYLA: False,
             CONF_ENABLE_CLIPS: True,
+            CONF_NATIVE_VIDEO: True,
+            CONF_NATIVE_AUDIO: False,
+            CONF_NATIVE_SENSORS: True,
+            CONF_BRIDGE_URL: "",
+            CONF_LIVE_STREAM_URL: "",
+            CONF_BRIDGE_INTERVAL: 10,
+            CONF_BACKFILL: True,
             CONF_LIVE_INTERVAL: 45,
             CONF_CLOUD_INTERVAL: 600,
         },
@@ -405,6 +427,13 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
     assert entry.options == {
         CONF_ENABLE_AYLA: False,
         CONF_ENABLE_CLIPS: True,
+        CONF_NATIVE_VIDEO: True,
+        CONF_NATIVE_AUDIO: False,
+        CONF_NATIVE_SENSORS: True,
+        CONF_BRIDGE_URL: "",
+        CONF_LIVE_STREAM_URL: "",
+        CONF_BRIDGE_INTERVAL: 10,
+        CONF_BACKFILL: True,
         CONF_LIVE_INTERVAL: 45,
         CONF_CLOUD_INTERVAL: 600,
     }
@@ -1239,3 +1268,602 @@ async def test_missing_sleep_window_and_sessions_are_recorded(
     assert "camera" in profile.groups
     assert "window" not in profile.groups
     assert "sessions" not in profile.groups
+
+
+# ---------------------------------------------------------------------------
+# v0.4.0: statistics backfill, polling cache, bridge, native streaming
+# ---------------------------------------------------------------------------
+async def test_backfill_imports_environment_and_sleep_statistics(
+    hass: HomeAssistant, recorder_mock, aioclient_mock
+):
+    from datetime import datetime, timezone
+
+    from homeassistant.components.recorder.statistics import statistics_during_period
+
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await recorder_mock.async_block_till_done()
+
+    start = datetime(2026, 12, 19, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 23, tzinfo=timezone.utc)
+
+    temp_stats = statistics_during_period(
+        hass,
+        start,
+        end,
+        {"sensor.owlet_emma_room_temperature"},
+        "hour",
+        None,
+        {"mean", "min", "max"},
+    )["sensor.owlet_emma_room_temperature"]
+    def _by_time(rows):
+        return {
+            datetime.fromtimestamp(row["start"], tz=timezone.utc): row for row in rows
+        }
+
+    by_time = _by_time(temp_stats)
+    # Hourly points 08:00/09:00 UTC (70/71 °F -> 21.11/21.67 °C)
+    assert by_time[datetime(2026, 12, 22, 8, tzinfo=timezone.utc)]["mean"] == pytest.approx(21.111, abs=0.01)
+    assert by_time[datetime(2026, 12, 22, 9, tzinfo=timezone.utc)]["mean"] == pytest.approx(21.667, abs=0.01)
+    # Daily aggregates for 12-20 and 12-21 at local noon (20:00 UTC in PST)
+    day20 = by_time[datetime(2026, 12, 20, 20, tzinfo=timezone.utc)]
+    assert day20["mean"] == pytest.approx(20.556, abs=0.01)  # 69 °F
+    assert day20["min"] == pytest.approx(18.333, abs=0.01)  # 65 °F
+    assert day20["max"] == pytest.approx(22.778, abs=0.01)  # 73 °F
+    day21 = by_time[datetime(2026, 12, 21, 20, tzinfo=timezone.utc)]
+    assert day21["mean"] == pytest.approx(21.667, abs=0.01)  # 71 °F
+
+    humidity_stats = statistics_during_period(
+        hass, start, end, {"sensor.owlet_emma_room_humidity"}, "hour", None, {"mean", "min", "max"}
+    )["sensor.owlet_emma_room_humidity"]
+    humidity_by_time = _by_time(humidity_stats)
+    assert humidity_by_time[datetime(2026, 12, 22, 8, tzinfo=timezone.utc)]["mean"] == 42.0
+    assert humidity_by_time[datetime(2026, 12, 20, 20, tzinfo=timezone.utc)]["mean"] == 40.0
+    assert humidity_by_time[datetime(2026, 12, 20, 20, tzinfo=timezone.utc)]["max"] == 50.0
+
+    noise_stats = statistics_during_period(
+        hass, start, end, {"sensor.owlet_emma_room_noise"}, "hour", None, {"mean", "min", "max"}
+    )["sensor.owlet_emma_room_noise"]
+    noise_by_time = _by_time(noise_stats)
+    assert noise_by_time[datetime(2026, 12, 22, 9, tzinfo=timezone.utc)]["mean"] == 38.0
+    assert noise_by_time[datetime(2026, 12, 21, 20, tzinfo=timezone.utc)]["mean"] == 38.0
+
+    # Sleep reports: two nights (2026-12-20 total sleep 500; 2026-12-21 612/3 wakings/...)
+    sleep_stats = statistics_during_period(
+        hass, start, end, {"sensor.owlet_emma_total_sleep"}, "hour", None, {"mean", "min", "max"}
+    )["sensor.owlet_emma_total_sleep"]
+    sleep_by_time = _by_time(sleep_stats)
+    assert sleep_by_time[datetime(2026, 12, 20, 20, tzinfo=timezone.utc)]["mean"] == 500.0
+    assert sleep_by_time[datetime(2026, 12, 21, 20, tzinfo=timezone.utc)]["mean"] == 612.0
+
+    wakings_stats = statistics_during_period(
+        hass, start, end, {"sensor.owlet_emma_night_wakings"}, "hour", None, {"mean", "min", "max"}
+    )["sensor.owlet_emma_night_wakings"]
+    wakings_by_time = _by_time(wakings_stats)
+    assert wakings_by_time[datetime(2026, 12, 21, 20, tzinfo=timezone.utc)]["mean"] == 3.0
+    assert datetime(2026, 12, 20, 20, tzinfo=timezone.utc) not in wakings_by_time
+
+    deep_stats = statistics_during_period(
+        hass, start, end, {"sensor.owlet_emma_deep_sleep"}, "hour", None, {"mean"}
+    )["sensor.owlet_emma_deep_sleep"]
+    assert _by_time(deep_stats)[
+        datetime(2026, 12, 21, 20, tzinfo=timezone.utc)
+    ]["mean"] == 287.0
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["backfill"]["enabled"] is True
+    assert diag["backfill"]["imported_points"] > 0
+
+
+async def test_backfill_can_be_disabled(recorder_mock, hass: HomeAssistant, aioclient_mock):
+    from datetime import datetime, timezone
+
+    from homeassistant.components.recorder.statistics import statistics_during_period
+
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False}, options={CONF_BACKFILL: False})
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await recorder_mock.async_block_till_done()
+
+    stats = statistics_during_period(
+        hass,
+        datetime(2026, 12, 19, tzinfo=timezone.utc),
+        datetime(2026, 12, 23, tzinfo=timezone.utc),
+        {"sensor.owlet_emma_room_temperature"},
+        "hour",
+        None,
+        {"mean"},
+    )
+    assert stats.get("sensor.owlet_emma_room_temperature", []) == []
+    assert entry.runtime_data.backfill_seen == {}
+
+
+# ---------------------------------------------------------------------------
+# Polling cache / clip probe throttling
+# ---------------------------------------------------------------------------
+async def test_cloud_refresh_caches_static_resources(hass: HomeAssistant, aioclient_mock):
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    cloud = entry.runtime_data.cloud
+    assert cloud.update_interval == timedelta(seconds=300)
+
+    def _calls(path: str) -> int:
+        return len(
+            [
+                call
+                for call in aioclient_mock.mock_calls
+                if call[0].upper() == "GET" and call[1].path == path
+            ]
+        )
+
+    assert _calls("/v2/accounts/uid-123456/profiles") == 1
+    assert _calls("/v2/accounts/uid-123456/services") == 1
+    assert _calls("/v2/accounts/uid-123456/profiles/profile-1/insights") == 1
+
+    # Second refresh keeps the cached account/profiles/services/devices.
+    await cloud.async_refresh()
+    await hass.async_block_till_done()
+    assert _calls("/v2/accounts/uid-123456/profiles") == 1
+    assert _calls("/v2/accounts/uid-123456/services") == 1
+    assert _calls("/v2/accounts/uid-123456/profiles/profile-1/insights") == 2
+    assert cloud.data.debug["resources_cached"] is True
+
+    # Once the cache is stale the static resources are fetched again.
+    cloud._resources_refreshed_at = cloud._resources_refreshed_at - timedelta(
+        seconds=RESOURCE_REFRESH_SECONDS + 1
+    )
+    await cloud.async_refresh()
+    await hass.async_block_till_done()
+    assert _calls("/v2/accounts/uid-123456/profiles") == 2
+    assert _calls("/v2/accounts/uid-123456/services") == 2
+
+
+async def test_clip_fallbacks_are_throttled_when_empty(hass: HomeAssistant, aioclient_mock):
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    _register_cloud_manual(aioclient_mock, clips=[])
+    aioclient_mock.get(ACCOUNT_CLIPS_URL, json={"clips": []})
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    cloud = entry.runtime_data.cloud
+
+    def _clip_calls() -> list:
+        return [
+            call
+            for call in aioclient_mock.mock_calls
+            if call[1].path.endswith("/clips")
+        ]
+
+    # First poll: profile 7-day list + account-wide list + today's daily probe.
+    assert len(_clip_calls()) == 3
+    profile = cloud.data.profile_data["profile-1"]
+    assert profile.debug["clips_source"] == "empty"
+
+    # Second poll: only the cheap profile list is queried; the heavier
+    # fallbacks are skipped because the full probe ran recently.
+    await cloud.async_refresh()
+    await hass.async_block_till_done()
+    assert len(_clip_calls()) == 4
+    profile = cloud.data.profile_data["profile-1"]
+    assert profile.debug["clips_probe"] == "skipped (full probe ran recently)"
+    assert profile.clips == []
+    assert cloud._clip_last_source["profile-1"] == "empty"
+
+
+# ---------------------------------------------------------------------------
+# Bridge live video / live sensors
+# ---------------------------------------------------------------------------
+async def test_bridge_live_stream_sensors_and_snapshot(hass: HomeAssistant, aioclient_mock):
+    from .helpers import register_bridge
+
+    entry = _make_entry(
+        data={CONF_ENABLE_AYLA: False}, options={CONF_BRIDGE_URL: BRIDGE_URL}
+    )
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    _register_aws(aioclient_mock)
+    register_bridge(aioclient_mock)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Fine-interval live room sensors from the bridge (/api/vitals).
+    state = hass.states.get("sensor.owlet_emma_live_room_temperature")
+    assert state is not None
+    assert float(state.state) == pytest.approx(21.5)
+    assert state.attributes["bridge_camera"] == "nursery"
+    assert hass.states.get("sensor.owlet_emma_live_room_humidity").state == "48.2"
+    assert hass.states.get("sensor.owlet_emma_live_room_noise").state == "36.1"
+    assert hass.states.get("sensor.owlet_emma_live_room_brightness").state == "120.0"
+    assert hass.states.get("sensor.owlet_emma_live_camera_wi_fi_signal").state == "-55"
+
+    # The bridge /api/vitals endpoint was polled with metric units.
+    vitals_calls = [
+        call
+        for call in aioclient_mock.mock_calls
+        if call[1].path == "/api/vitals"
+    ]
+    assert vitals_calls
+    assert vitals_calls[0][1].query.get("units") == "metric"
+
+    # Camera prefers the bridge RTSP stream + live JPEG snapshots.
+    camera_state = hass.states.get("camera.owlet_emma_camera")
+    assert camera_state is not None
+    assert camera_state.attributes["stream_mode"] == "live_bridge"
+    assert camera_state.attributes["bridge_camera"] == "nursery"
+
+    camera = hass.data["camera"].get_entity("camera.owlet_emma_camera")
+    assert await camera.stream_source() == "rtsp://bridge.local:18554/nursery"
+    image = await camera.async_camera_image()
+    assert image == BRIDGE_JPEG
+    snapshot_calls = [
+        call for call in aioclient_mock.mock_calls if call[1].path == "/img/nursery.jpg"
+    ]
+    assert len(snapshot_calls) == 1
+    # No clip download was needed for the snapshot.
+    assert not [
+        call for call in aioclient_mock.mock_calls if str(call[1]).endswith("/getClip")
+    ]
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["bridge"]["enabled"] is True
+    assert diag["bridge"]["cameras"][0]["camera_dsn"] == "OC0982091907118"
+    assert diag["bridge"]["vitals"]["nursery"]["sensors"]["humidity"] == 48.2
+    assert diag["entry"]["bridge_url_effective"] == BRIDGE_URL
+
+
+async def test_bridge_unavailable_falls_back_to_clips(hass: HomeAssistant, aioclient_mock):
+    entry = _make_entry(
+        data={CONF_ENABLE_AYLA: False}, options={CONF_BRIDGE_URL: BRIDGE_URL}
+    )
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    _register_aws(aioclient_mock, clip=make_test_mp4())
+    aioclient_mock.get(BRIDGE_CAMERAS_URL, status=500, json={"error": "down"})
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Bridge is down, but setup survives and no live sensors are created.
+    assert entry.state is config_entries.ConfigEntryState.LOADED
+    assert hass.states.get("sensor.owlet_emma_live_room_temperature") is None
+    camera = hass.data["camera"].get_entity("camera.owlet_emma_camera")
+    assert camera is not None
+    assert await camera.stream_source() == HLS_PLAYBACK_URL
+    image = await camera.async_camera_image()
+    assert image is not None and image.startswith(b"\xff\xd8\xff")
+    state = hass.states.get("camera.owlet_emma_camera")
+    assert state.attributes["stream_mode"] == "clip"
+
+
+async def test_explicit_live_stream_url_without_clips(hass: HomeAssistant, aioclient_mock):
+    entry = _make_entry(
+        data={CONF_ENABLE_AYLA: False},
+        options={
+            CONF_ENABLE_CLIPS: False,
+            CONF_LIVE_STREAM_URL: "rtsp://cam.local/live/{dsn}",
+        },
+    )
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.runtime_data.aws is None
+    camera = hass.data["camera"].get_entity("camera.owlet_emma_camera")
+    assert camera is not None
+    assert await camera.stream_source() == "rtsp://cam.local/live/OC0982091907118"
+    state = hass.states.get("camera.owlet_emma_camera")
+    assert state.attributes["stream_mode"] == "live"
+
+    with patch(
+        "custom_components.owlet_connect.camera._live_url_to_jpeg",
+        return_value=b"\xff\xd8\xff\xe0live\xff\xd9",
+    ) as grab:
+        image = await camera.async_camera_image()
+        assert image == b"\xff\xd8\xff\xe0live\xff\xd9"
+        assert grab.call_count == 1
+        assert grab.call_args[0][0] == "rtsp://cam.local/live/OC0982091907118"
+
+    with patch(
+        "custom_components.owlet_connect.camera._live_url_to_jpeg", return_value=None
+    ):
+        assert await camera.async_camera_image() is None
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["live_stream"]["url_configured"] is True
+
+
+# ---------------------------------------------------------------------------
+# Embedded native TUTK runtime wiring (fake manager for unit-level coverage)
+# ---------------------------------------------------------------------------
+class _FakeNativeSnapshot:
+    def __init__(self, **overrides):
+        values = dict(
+            status="ready",
+            helper_version="0.9.4",
+            detected_apk_version="3.56.1",
+            libraries_compatible=True,
+            last_error_code=None,
+            application_status="stored",
+            proprietary_files_present=True,
+            stream_status="idle",
+            stream_healthy=True,
+            stream_active=False,
+            stream_frames=0,
+            stream_reconnect_count=0,
+            audio_status="disabled",
+            last_sensor_update_at=None,
+            frame_probe=None,
+            last_frame_probe=None,
+            last_snapshot_at=None,
+            temperature=22,
+            humidity=50,
+            sound_level=40,
+            illuminance=300,
+            wifi_signal=-60,
+        )
+        values.update(overrides)
+        self.__dict__.update(values)
+
+
+class _FakeNativeManager:
+    created: list["_FakeNativeManager"] = []
+
+    def __init__(self, hass, *, root, client, camera_identifier, **kwargs):
+        self.hass = hass
+        self.root = root
+        self.client = client
+        self.camera_identifier = camera_identifier
+        self.options = kwargs
+        self.snapshot = _FakeNativeSnapshot()
+        self.stream_available = True
+        self.snapshot_available = True
+        self.frame_probe_available = True
+        self.local_sensors_enabled = bool(kwargs.get("enable_local_sensors", True))
+        self.source = "http://127.0.0.1:9999/owlet-cam.ts"
+        self.listeners: set = set()
+        self.probe_calls = 0
+        self.capture_calls = 0
+        self.shutdown_calls = 0
+        _FakeNativeManager.created.append(self)
+
+    async def async_refresh_proprietary_state(self):
+        return None
+
+    async def async_prepare_and_probe_libraries(self):
+        self.probe_calls += 1
+
+    def async_add_listener(self, listener):
+        self.listeners.add(listener)
+        return lambda: self.listeners.discard(listener)
+
+    async def async_get_stream_source(self):
+        return self.source
+
+    async def async_capture_snapshot(self, decode):
+        self.capture_calls += 1
+        return await decode("dummy.h264")
+
+    async def async_shutdown(self):
+        self.shutdown_calls += 1
+
+
+async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioclient_mock):
+    _FakeNativeManager.created = []
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False}, options={CONF_ENABLE_CLIPS: False})
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+
+    with patch(
+        "custom_components.owlet_connect.OwletRuntimeManager", _FakeNativeManager
+    ) as manager_cls:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is config_entries.ConfigEntryState.LOADED
+    assert len(_FakeNativeManager.created) == 1
+    manager = _FakeNativeManager.created[0]
+    assert manager.camera_identifier == "OC0982091907118"
+    assert entry.runtime_data.native_managers == {"profile-1": manager}
+    # Auto-probed in the background because a runtime package is present.
+    assert manager.probe_calls == 1
+
+    # Native status + live room sensors.
+    state = hass.states.get("sensor.owlet_emma_native_video_status")
+    assert state is not None
+    assert state.state == "ready"
+    assert state.attributes["stream_available"] is True
+    assert state.attributes["local_sensors_enabled"] is True
+    state = hass.states.get("sensor.owlet_emma_native_live_room_temperature")
+    assert state is not None
+    assert float(state.state) == pytest.approx(22.0)
+    assert hass.states.get("sensor.owlet_emma_native_live_room_humidity").state == "50"
+    assert hass.states.get("sensor.owlet_emma_native_live_room_noise").state == "40"
+    assert hass.states.get("sensor.owlet_emma_native_live_room_brightness").state == "300"
+    assert hass.states.get("sensor.owlet_emma_native_camera_wi_fi_signal").state == "-60"
+
+    # Camera exists without clips (native-only) and streams the loopback source.
+    camera_state = hass.states.get("camera.owlet_emma_camera")
+    assert camera_state is not None
+    assert camera_state.attributes["stream_mode"] == "live_native"
+    assert camera_state.attributes["native_status"] == "ready"
+    camera = hass.data["camera"].get_entity("camera.owlet_emma_camera")
+    assert await camera.stream_source() == "http://127.0.0.1:9999/owlet-cam.ts"
+
+    with patch(
+        "custom_components.owlet_connect.camera._h264_file_to_jpeg",
+        return_value=b"\xff\xd8\xff\xe0native\xff\xd9",
+    ) as decode:
+        image = await camera.async_camera_image()
+        assert image == b"\xff\xd8\xff\xe0native\xff\xd9"
+        image_again = await camera.async_camera_image()
+        assert image_again == image
+        # Cached for 5 seconds: manager capture + decode called once.
+        assert manager.capture_calls == 1
+        assert decode.call_count == 1
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["native"]["enabled"] is True
+    native_manager = diag["native"]["managers"][0]
+    assert native_manager["status"] == "ready"
+    assert native_manager["stream_available"] is True
+    assert native_manager["sensors"]["temperature"] == 22
+
+    # Unloading shuts the native runtime down.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert manager.shutdown_calls == 1
+
+
+async def test_native_runtime_disabled_in_options(hass: HomeAssistant, aioclient_mock):
+    _FakeNativeManager.created = []
+    entry = _make_entry(
+        data={CONF_ENABLE_AYLA: False},
+        options={CONF_ENABLE_CLIPS: False, CONF_NATIVE_VIDEO: False},
+    )
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    with patch(
+        "custom_components.owlet_connect.OwletRuntimeManager", _FakeNativeManager
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert _FakeNativeManager.created == []
+    assert entry.runtime_data.native_managers == {}
+    assert hass.states.get("camera.owlet_emma_camera") is None
+    assert hass.states.get("sensor.owlet_emma_native_video_status") is None
+
+
+# ---------------------------------------------------------------------------
+# Options flow: URL validation + bridge/native settings
+# ---------------------------------------------------------------------------
+async def test_options_flow_validates_urls_and_saves_bridge_settings(
+    hass: HomeAssistant, aioclient_mock
+):
+    from .helpers import register_bridge
+
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    register_bridge(aioclient_mock)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+
+    bad_input = {
+        CONF_ENABLE_AYLA: False,
+        CONF_ENABLE_CLIPS: True,
+        CONF_NATIVE_VIDEO: True,
+        CONF_NATIVE_AUDIO: False,
+        CONF_NATIVE_SENSORS: True,
+        CONF_BRIDGE_URL: "ftp://not-http",
+        CONF_LIVE_STREAM_URL: "not-a-url",
+        CONF_BRIDGE_INTERVAL: 10,
+        CONF_BACKFILL: True,
+        CONF_LIVE_INTERVAL: 30,
+        CONF_CLOUD_INTERVAL: 300,
+    }
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input=bad_input
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {
+        CONF_BRIDGE_URL: "invalid_bridge_url",
+        CONF_LIVE_STREAM_URL: "invalid_live_stream_url",
+    }
+    assert entry.options == {}
+
+    good_input = {
+        **bad_input,
+        CONF_BRIDGE_URL: f"{BRIDGE_URL}/",
+        CONF_LIVE_STREAM_URL: "",
+        CONF_BRIDGE_INTERVAL: 15,
+        CONF_BACKFILL: False,
+    }
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input=good_input
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_BRIDGE_URL] == BRIDGE_URL
+    assert entry.options[CONF_BRIDGE_INTERVAL] == 15
+    assert entry.options[CONF_BACKFILL] is False
+    assert entry.state is config_entries.ConfigEntryState.LOADED
+    # Reloaded with the bridge: live sensors exist and the camera uses the bridge.
+    assert hass.states.get("sensor.owlet_emma_live_room_temperature") is not None
+    assert (
+        hass.states.get("camera.owlet_emma_camera").attributes["stream_mode"]
+        == "live_bridge"
+    )
+
+
+async def test_options_flow_handles_runtime_package_upload(
+    hass: HomeAssistant, aioclient_mock, monkeypatch
+):
+    calls: list[str] = []
+    bad_id = "00000000-0000-4000-8000-000000000001"
+    good_id = "00000000-0000-4000-8000-000000000002"
+
+    def fake_store(hass_arg, file_id):
+        calls.append(file_id)
+        if file_id == bad_id:
+            raise ValueError("not a valid archive")
+
+    monkeypatch.setattr(
+        "custom_components.owlet_connect.config_flow._store_runtime_package",
+        fake_store,
+    )
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    base_input = {
+        CONF_ENABLE_AYLA: False,
+        CONF_ENABLE_CLIPS: True,
+        CONF_NATIVE_VIDEO: True,
+        CONF_NATIVE_AUDIO: False,
+        CONF_NATIVE_SENSORS: True,
+        CONF_BRIDGE_URL: "",
+        CONF_LIVE_STREAM_URL: "",
+        CONF_BRIDGE_INTERVAL: 10,
+        CONF_BACKFILL: True,
+        CONF_LIVE_INTERVAL: 30,
+        CONF_CLOUD_INTERVAL: 300,
+    }
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={**base_input, CONF_RUNTIME_PACKAGE: bad_id},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_runtime_package"}
+    assert calls == [bad_id]
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={**base_input, CONF_RUNTIME_PACKAGE: good_id},
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert calls == [bad_id, good_id]
+    # The transient upload id is not persisted in the entry options.
+    assert CONF_RUNTIME_PACKAGE not in entry.options
+    assert entry.state is config_entries.ConfigEntryState.LOADED

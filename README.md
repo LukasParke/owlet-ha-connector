@@ -2,9 +2,9 @@
 
 An unofficial Home Assistant custom integration for **Owlet** baby-monitoring
 accounts: Owlet Dream Sock / SmartSock live telemetry, the Owlet cloud sleep
-reports and insights, **room-environment data from an Owlet camera**, and the
-**recorded camera clips** (motion / sound / crying videos) streamed as a camera
-entity.
+reports and insights, **full camera room-environment data with history
+backfill**, **recorded camera clips**, and **live video streaming with native
+TUTK support built in**.
 
 It talks to the same cloud APIs as the Owlet Android apps, as recovered by
 static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reverse-engineering-report.md)):
@@ -18,6 +18,16 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 * **AWS STS + Kinesis Video** — temporary credentials are obtained with the
   user's Firebase ID token (`AssumeRoleWithWebIdentity`) and used to request
   an HLS playback URL or MP4 download for each recorded camera clip.
+* **Native TUTK live streaming (embedded)** — a clean-room native helper
+  (MIT, from [`ohlsont/ha-owlet-cam`](https://github.com/ohlsont/ha-owlet-cam))
+  drives the ThroughTek libraries supplied by the user in a private
+  `.owletcam` package (prepared from an Owlet Android app the user owns) and
+  publishes the live H.264 stream to Home Assistant's camera/stream stack
+  through a loopback MPEG-TS source owned by this integration. No external
+  bridge container is required.
+* **Optional Owlet-To-Rtsp bridge** — alternatively (or as fallback) an
+  [`btoth525/Owlet-To-Rtsp`](https://github.com/btoth525/Owlet-To-Rtsp) bridge
+  URL can be configured for live RTSP + live room sensors.
 
 > **Disclaimer** — this is not affiliated with or endorsed by Owlet Baby Care.
 > Owlet's mobile API is private and undocumented; endpoints, payloads or
@@ -31,8 +41,11 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 
 | Source | Data |
 |---|---|
-| Owlet cloud (REST, default every 15 min) | Sleep grade, total sleep, night wakings, longest stretch, deep/light/awake durations, 7-night sleep averages, sock wearing score, pulse-rate & oxygen weekly averages, **full room-environment data** (current, weekly min/max/average and history average for temperature, humidity and noise — each with its condition — plus the 7-day daily breakdown, trend, insight and 48-point hourly history), cry events list & cry report, predicted sleep window, last sleep session start/end/duration/type, "sleep in progress" |
-| Camera clips (Owlet clip list + AWS Kinesis Video, with the cloud poll) | Latest recorded clip per camera as a **camera entity** (HLS stream + still image decoded from the MP4), clip sensors (latest clip start/event, 7-day clip count), clip count/event/name/stream attributes, cry events with clip references |
+| Owlet cloud (REST, default every 5 min; static account resources cached 30 min) | Sleep grade, total sleep, night wakings, longest stretch, deep/light/awake durations, 7-night sleep averages, sock wearing score, pulse-rate & oxygen weekly averages, **full room-environment data** (current, weekly min/max/average and history average for temperature, humidity and noise — each with its condition — plus the 7-day daily breakdown, trend, insight and 48-point hourly history), cry events list & cry report, predicted sleep window, last sleep session start/end/duration/type, "sleep in progress" |
+| **Statistics backfill** (recorder) | Imports Owlet's hourly room-environment history, 7-day daily aggregates and past nightly sleep reports into Home Assistant long-term statistics, so history graphs are filled in immediately and new hourly points are added on every poll |
+| Camera clips (Owlet clip list + AWS Kinesis Video, with the cloud poll) | Latest recorded clip per camera as the **camera entity fallback** (HLS stream + still image decoded from the MP4), clip sensors (latest clip start/event, 7-day clip count), clip count/event/name/stream attributes, cry events with clip references |
+| **Native live video** (embedded TUTK runtime, default enabled) | **Live H.264 video in the camera entity** (loopback MPEG-TS source for HA stream, optional AAC audio), live JPEG snapshots, runtime status + probe diagnostics, and optional live room sensors (temperature, humidity, noise, brightness, Wi-Fi RSSI) emitted by the camera during the stream session |
+| Optional Owlet-To-Rtsp bridge (default 10 s live-sensor poll) | Live RTSP stream + bridge live JPEG snapshots + live room sensors (temperature, humidity, noise, brightness, Wi-Fi RSSI) — alternative/fallback when not using the embedded runtime |
 | Ayla cloud (live, default every 30 s) | Oxygen saturation, heart rate, 10-minute oxygen average, skin temperature (°C), perfusion index, sleep state (enum), body position, sock battery, battery time remaining, last reading time, base-station state, charging/connection status, Bluetooth RSSI, alarm thresholds/masks; binary sensors for connectivity, awake, base-station power and the sock's alarm bit field; a **Base station** on/off switch |
 
 Per-profile cloud entities are attached to a device for each child/pregnancy
@@ -88,8 +101,78 @@ Options (configurable later from the integration's **Configure** button):
 |---|---|---|
 | Enable live Sock telemetry (Ayla) | on | Toggle the live sock coordinator. |
 | Enable camera clips (AWS Kinesis Video) | on | List recorded camera clips and expose the clip camera entity / sensors. Turn off to skip the clips API and AWS calls entirely. |
+| Enable native live video streaming (embedded TUTK helper) | on | Use the embedded native runtime for live video/snapshots/live sensors once a `.owletcam` package is uploaded. |
+| Enable native live stream audio (experimental) | off | Incoming AAC-LC audio over the native stream. |
+| Enable native live room sensors | on | Expose the helper's live room sensors while the native stream is active. |
+| Upload Owlet app runtime package (.owletcam) | – | Upload a private `.owletcam` package prepared on a computer (see below). Stored privately under `<config>/owlet_connect/native/uploads`; ingested and probed automatically after saving. |
+| Live video bridge URL (Owlet-To-Rtsp) | – | Optional bridge base URL (`http://host:8088`) for live RTSP + live room sensors instead of / in addition to the native runtime. |
+| Live stream URL override | – | Optional explicit RTSP/HLS URL for live video (`{dsn}` placeholder supported). Overrides the bridge stream URL. |
+| Bridge live sensor interval | `10` s | Poll interval for bridge `/api/vitals` live sensors (3–300 s). |
+| Backfill long-term statistics from Owlet history | on | Import hourly environment history, daily aggregates and past sleep reports into recorder statistics. |
 | Live telemetry interval | `30` s | Poll interval for Ayla (`REAL_TIME_VITALS`). |
-| Cloud summary interval | `900` s | Poll interval for Owlet REST (insights, sleep window, sleep sessions, clips). |
+| Cloud summary interval | `300` s | Poll interval for Owlet REST (insights, sleep window/sessions, clips; 15–3600 s). Static account resources are refreshed at most every 30 min; when the profile clips list is empty the heavier clip fallbacks are probed at most every 30 min. |
+
+### Native live video streaming (embedded, no external bridge)
+
+Live video from an Owlet camera uses ThroughTek/Kalay (TUTK) P2P, which needs
+proprietary native libraries. **This integration includes the full native
+runtime logic** (adapted from the MIT-licensed `ohlsont/ha-owlet-cam` v0.9.4
+project, see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)): it downloads
+the pinned clean-room helper for the host architecture, verifies it against
+pinned checksums, runs it as an isolated child process with a minimal bundled
+Bionic runtime, and turns its H.264 output into a loopback MPEG-TS stream that
+Home Assistant's own camera/stream components play. No Owlet or ThroughTek
+proprietary files are distributed with this integration.
+
+Because the ThroughTek libraries are proprietary, you must supply them from an
+Owlet Android app you legitimately obtained, packed into a private
+`.owletcam` file. This is done once on a desktop computer (not in Home
+Assistant):
+
+1. Download `owlet-cam-prepare.pyz` (and `checksums.txt`) from the
+   [`helper-0.9.4` release](https://github.com/LukasParke/owlet-ha-connector/releases/tag/helper-0.9.4)
+   (a verbatim copy of the `ohlsont/ha-owlet-cam` v0.9.4 preparer, MIT).
+2. Prepare the package for your Home Assistant host architecture (the
+   container is `x86_64` on amd64, `arm64-v8a` on aarch64):
+   - From an Owlet Dream application archive that contains your ABI
+     (`.apk/.apkm/.xapk/.zip`):
+     `python3 owlet-cam-prepare.pyz archive dream.apkm owlet.owletcam --abi x86_64`
+     (omit `--abi` on aarch64; use `--abi x86_64` on an amd64 host).
+   - Or export the app from an authorized Android device/emulator over ADB:
+     `python3 owlet-cam-prepare.pyz adb owlet.owletcam` (add
+     `--abi x86_64` for an x86-64 emulator).
+   - On aarch64 hosts without an APK archive, APKPure download is also
+     supported: `python3 owlet-cam-prepare.pyz apkpure owlet.owletcam`.
+   - On amd64 hosts without x86-64 libraries, an existing QEMU fallback at
+     `<config>/owlet_connect/native/runtime/aarch64-emulated` (containing
+     `bin/qemu-aarch64` and the ARM64 helper/files; see the upstream project's
+     documentation) is recognised automatically.
+3. In Home Assistant: **Settings → Devices & services → Owlet Connect →
+   Configure**, upload the `.owletcam` file in **Upload Owlet app runtime
+   package** and submit. The entry reloads, downloads the helper for your
+   architecture from the `helper-0.9.4` release (checksum-verified), extracts
+   the libraries, runs the safety probe and marks the native runtime `ready`
+   automatically.
+4. Watch `sensor.owlet_<name>_native_video_status` (diagnostic) become
+   `ready`; the camera entity then streams live video. If you prefer to run the
+   probe manually, enable the disabled-by-default diagnostic button **Run
+   native runtime probe** and press it.
+
+Notes:
+
+* The native camera allows one session; close the Owlet app on phones while
+  streaming, or expect occasional reconnects. The integration disconnects 60 s
+  after the last viewer leaves and reconnects automatically when live view is
+  opened again.
+* Native live room sensors (`sensor.owlet_<name>_native_live_*`) update only
+  while the native stream session is active (the helper reports temperature,
+  humidity, noise, brightness and Wi-Fi RSSI from the video frame info and
+  camera telemetry); values are retained afterwards.
+* Audio is opt-in and experimental (AAC-LC, 8 kHz mono).
+* If the probe fails, diagnostics show the safe error code (`missing_apk`,
+  `library_incompatible`, `library_probe_failed`, `runtime_download_failed`,
+  …) under `native.managers[].last_error_code`; the helper archive and the
+  uploaded package are validated before execution.
 
 ### Regions
 
@@ -214,7 +297,52 @@ flowing. On Smart Sock 3 / Dream Sock the response contains `REAL_TIME_VITALS`
 `BASE_STATION_ON`, `SOCK_CONNECTION`, `OTA_STATUS`, `BLE_RSSI`,
 `oem_sock_version` and the `*_ALRT` booleans) are mapped onto the same model.
 
-The **Base station** switch posts
+### 5. Native live streaming runtime
+
+```
+Owlet app archive (user-owned) --owlet-cam-prepare.pyz--> owlet.owletcam
+   (5 ThroughTek .so libraries + SDK key + manifest; private, never uploaded)
+
+HA integration (native/ package, adapted from ha-owlet-cam MIT):
+  GET .../releases/download/helper-0.9.4/checksums.txt + owlet-cam-helper-<arch>.tar.gz
+      -> checksum + manifest verified, installed under <config>/owlet_connect/native/runtime
+  GET https://camera-kms{env}.owletdata.com/kms/{dsn}  (raw Firebase ID token)
+      -> tutkid / authKey / password  (Firestore discovery fallback for serial aliases)
+  runs: runtime/bin/linker64 bin/stream_capture  (isolated child, configurable)
+      secret JSON payload over stdin only; H.264 on stdout; optional audio/sensor pipes
+  H264LoopbackServer -> http://127.0.0.1:<ephemeral>/owlet-cam.ts  (MPEG-TS, loopback only)
+  camera entity stream_source() -> loopback URL -> Home Assistant stream/camera
+  camera entity snapshot -> helper snapshot_capture -> H.264 decode -> JPEG
+```
+
+The vendored runtime also provides bounded probes (`probe_libraries`,
+`frame_probe`), runtime status/diagnostics, automatic reconnect with backoff,
+idle disconnect and cleanup that scrubs the SDK key from memory. The helper
+binaries are downloaded at runtime from this repository's `helper-0.9.4`
+release (no binaries are stored in the integration source tree).
+
+### 6. Statistics backfill and polling
+
+* Owlet's cloud room-environment history is **hourly** (`hourlyHistory`,
+  12 points in the sample account) plus 7 daily aggregates (`sevenDay`) and
+  one sleep report per night (`morningReports`).
+* On setup (once the entities exist) and after every successful cloud poll, the
+  integration imports new/changed points into Home Assistant long-term
+  statistics for the existing sensor entities (`Room temperature`,
+  `Room humidity`, `Room noise`, `Total sleep`, `Night wakings`, `Deep sleep`,
+  `Light sleep`, `Awake time`, `Longest sleep segment`). Hourly points are
+  imported at their top-of-hour timestamp; daily aggregates for days not
+  covered by hourly points are imported at local noon. Temperatures are
+  converted to the sensor's unit; imports are idempotent.
+* Default cloud polling is every **5 minutes**, so each new hourly point is
+  picked up promptly; static account resources are cached for 30 minutes and
+  empty-clip fallback probes are throttled to 30 minutes to keep the API load
+  reasonable. You can lower the interval to 15 s in the options if desired — it
+  will not create finer data than Owlet's hourly cloud resolution.
+* For **fine-interval live measurements** (seconds instead of hours), enable
+  the native runtime (its live room sensors update while streaming) or the
+  bridge live sensors.
+* The **Base station** switch posts
 `BASE_STATION_ON_CMD` with `{"ts": <unix seconds>, "val": "true"|"false"}`
 (the same payload the Owlet app sends). If the primary Ayla app identity is
 rejected by `token_sign_in`, the Owlet Care app identity is tried as a
@@ -413,17 +541,18 @@ decoder; the integration adds no extra Python requirements.
   the Owlet app and check the retention/subscription shown there. Note that a
   clip newer than the last cloud poll appears after the next refresh (default
   15 min).
-* **Camera = recorded clips, not live TUTK video.** Live video from the Owlet
-  camera uses ThroughTek (TUTK) P2P with proprietary libraries; that is not
-  implemented here. Instead the camera entity plays the **latest recorded clip**
-  (event clips Owlet stores in Kinesis Video Streams and lists via the clips
-  API). Clip availability and retention are controlled by Owlet (and by the
-  camera's subscription state). For live TUTK video see the community project
-  [`ohlsont/ha-owlet-cam`](https://github.com/ohlsont/ha-owlet-cam). Live
-  camera-only telemetry carried over the TUTK connection (brightness, Wi-Fi
-  RSSI, live decibel/light readings) is therefore not available; all room
-  temperature / humidity / noise data that Owlet stores in the cloud
-  (`cameraSummary` and `cryReport`) is exposed.
+* **Live video needs a user-supplied runtime package.** The integration
+  contains the full native runtime logic, but ThroughTek's TUTK libraries are
+  proprietary and cannot be redistributed. You supply them as a `.owletcam`
+  package prepared from an Owlet app you own (see Native live video streaming
+  above). Supported host architectures: `x86_64` and `aarch64` (QEMU fallback
+  for ARM64 libraries on amd64 is recognised if provisioned as described by
+  the upstream project). If no runtime package is provided (or the probe
+  fails), the camera entity falls back to an explicit `live_stream_url`, an
+  Owlet-To-Rtsp bridge, and finally Owlet's **recorded clips**.
+* **Cloud room-environment history is hourly.** Polling faster does not create
+  finer cloud data; backfill imports the hourly/daily cloud history, while
+  fine-interval readings come from the native live sensors or the bridge.
 * **AWS access is reconstructed from the apps.** The STS role, Kinesis Video
   endpoints and request bodies come from the decompiled Owlet Dream app and
   are covered by mocked tests (SigV4 is verified against AWS's test vector and
@@ -532,7 +661,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 93 tests
+pytest                                 # 113 tests
 ```
 
 Layout:
@@ -549,11 +678,18 @@ custom_components/owlet_connect/
   sensor.py          live + cloud sensors (spec tables at the top)
   binary_sensor.py   connectivity, awake, base-station and alarm-mask binary sensors
   switch.py          base station on/off switch
-  camera.py          clip camera entity (HLS stream + MP4 still frame)
+  camera.py          camera entity: native live -> URL -> bridge -> clip fallback
+  bridge.py          optional Owlet-To-Rtsp bridge client + live sensor coordinator
+  statistics_backfill.py  recorder statistics backfill (env hourly/daily + sleep)
+  button.py          "Run native runtime probe" diagnostic button
+  native/            vendored native TUTK runtime (ha-owlet-cam v0.9.4, MIT):
+                     helper downloader, APK/.owletcam extraction, ELF checks,
+                     helper process runner, H.264 loopback MPEG-TS server,
+                     runtime manager, camera KMS credentials adapter
   entity.py          device registry info
   diagnostics.py     redacted diagnostics
 scripts/owlet_cli.py standalone probe
-tests/               pytest suite (extract, api, aws, ayla, HA integration, CLI)
+tests/               pytest suite (extract, api, aws, ayla, native, HA integration, CLI)
 ```
 
 Test notes:
@@ -595,9 +731,14 @@ Test notes:
   Both can run side by side (different domains), though each polls Ayla.
 * [`ohlsont/ha-owlet-cam`](https://github.com/ohlsont/ha-owlet-cam) — HACS
   integration exposing Owlet cameras as native camera entities for **live**
-  video (pre-release; embedded TUTK mode or an external bridge). `owlet_connect`
-  complements it with recorded event clips (Kinesis Video), camera environment
-  telemetry and cry events.
+  video (embedded TUTK mode or external bridge). The native streaming runtime in
+  `owlet_connect/native/` is adapted from its MIT-licensed v0.9.4 code; the
+  `helper-0.9.4` release mirrors its clean-room helper binaries and preparer.
+  `owlet_connect` adds cloud sleep/health insights, camera environment history
+  with statistics backfill, recorded clips and cry events.
+* [`btoth525/Owlet-To-Rtsp`](https://github.com/btoth525/Owlet-To-Rtsp) —
+  Docker bridge exposing an Owlet camera as RTSP/WebRTC/HLS plus live room
+  sensors; supported directly via the optional bridge URL option.
 
 ---
 

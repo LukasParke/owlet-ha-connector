@@ -189,3 +189,63 @@ def make_test_mp4() -> bytes:
         for packet in stream.encode():
             container.mux(packet)
     return buffer.getvalue()
+
+
+# Owlet-To-Rtsp bridge mocks and camera KMS credentials
+BRIDGE_URL = "http://bridge.local:8088"
+BRIDGE_CAMERAS_URL = f"{BRIDGE_URL}/api/cameras"
+BRIDGE_VITALS_URL = f"{BRIDGE_URL}/api/vitals"
+BRIDGE_SNAPSHOT_URL = f"{BRIDGE_URL}/img/nursery.jpg"
+BRIDGE_CAMERAS = {
+    "cameras": [
+        {
+            "name": "nursery",
+            "camera_dsn": "OC0982091907118",
+            "stream_up": True,
+            "codec": "H.264",
+            "have_key": True,
+        }
+    ],
+    "rtsp_port": 18554,
+    "http_port": 1985,
+    "webrtc_port": 18555,
+}
+BRIDGE_VITALS = {
+    "units": "metric",
+    "devices": [
+        {
+            "dsn": "nursery",
+            "name": "nursery",
+            "kind": "cam",
+            "model": "Owlet Cam",
+            "ts": 1797933600,
+            "sensors": {
+                "temperature": 21.5,
+                "humidity": 48.2,
+                "noise": 36.1,
+                "brightness": 120.0,
+                "wifi_rssi": -55,
+            },
+        }
+    ],
+}
+BRIDGE_JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16 + b"\xff\xd9"
+
+KMS_URL = "https://camera-kms.owletdata.com/kms/OC0982091907118"
+
+
+def register_bridge(
+    mock: AiohttpClientMocker,
+    *,
+    cameras: dict | None = None,
+    vitals: dict | None = None,
+    snapshot: bytes = BRIDGE_JPEG,
+) -> None:
+    """Register Owlet-To-Rtsp bridge HTTP responses."""
+    mock.get(BRIDGE_CAMERAS_URL, json=cameras if cameras is not None else BRIDGE_CAMERAS)
+    mock.get(BRIDGE_VITALS_URL, json=vitals if vitals is not None else BRIDGE_VITALS)
+    mock.get(
+        BRIDGE_SNAPSHOT_URL,
+        content=snapshot,
+        headers={"Content-Type": "image/jpeg"},
+    )

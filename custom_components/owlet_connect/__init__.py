@@ -16,6 +16,7 @@ Owlet Android apps:
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
@@ -32,12 +33,25 @@ from .api import (
 )
 from .aws import OwletAwsClient
 from .ayla import OwletAylaClient
+from .bridge import OwletBridgeCoordinator, normalize_bridge_url
 from .const import (
+    CONF_BACKFILL,
+    CONF_BRIDGE_URL,
     CONF_ENABLE_AYLA,
     CONF_ENABLE_CLIPS,
+    CONF_LIVE_STREAM_URL,
+    CONF_NATIVE_AUDIO,
+    CONF_NATIVE_SENSORS,
+    CONF_NATIVE_VIDEO,
     CONF_REGION,
+    DEFAULT_BACKFILL,
+    DEFAULT_BRIDGE_URL,
     DEFAULT_ENABLE_AYLA,
     DEFAULT_ENABLE_CLIPS,
+    DEFAULT_LIVE_STREAM_URL,
+    DEFAULT_NATIVE_AUDIO,
+    DEFAULT_NATIVE_SENSORS,
+    DEFAULT_NATIVE_VIDEO,
     DOMAIN,
     ENVIRONMENTS,
 )
@@ -47,6 +61,9 @@ from .coordinator import (
     OwletRuntimeData,
 )
 from .entity import account_device_info
+from .native.cloud import NativeCloudAdapter
+from .native.manager import OwletRuntimeManager
+from .statistics_backfill import async_backfill_runtime
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,7 +72,22 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.SWITCH,
     Platform.CAMERA,
+    Platform.BUTTON,
 ]
+
+
+async def _async_probe_native_runtime(
+    manager: OwletRuntimeManager, profile_id: str
+) -> None:
+    """Prepare the helper and probe/extract the native runtime in background."""
+    try:
+        await manager.async_prepare_and_probe_libraries()
+    except Exception as err:  # noqa: BLE001 - native video is optional
+        _LOGGER.warning(
+            "Native video runtime preparation failed for profile %s: %s",
+            profile_id,
+            err,
+        )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -123,13 +155,111 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Firebase ID token + Kinesis Video GetClip / GetHLSStreamingSessionURL.
         aws = OwletAwsClient(session, client.async_get_id_token)
 
+    live_stream_url = (
+        str(
+            entry.options.get(
+                CONF_LIVE_STREAM_URL,
+                entry.data.get(CONF_LIVE_STREAM_URL, DEFAULT_LIVE_STREAM_URL),
+            )
+            or ""
+        ).strip()
+        or None
+    )
+    bridge_url = normalize_bridge_url(
+        entry.options.get(
+            CONF_BRIDGE_URL,
+            entry.data.get(CONF_BRIDGE_URL, DEFAULT_BRIDGE_URL),
+        )
+    )
+    bridge: OwletBridgeCoordinator | None = None
+    if bridge_url:
+        bridge = OwletBridgeCoordinator(hass, entry, session, bridge_url)
+        try:
+            await bridge.async_refresh()
+        except Exception as err:  # noqa: BLE001 - bridge is optional live video
+            _LOGGER.warning(
+                "Initial Owlet bridge refresh failed (will retry): %s", err
+            )
+        else:
+            if not bridge.last_update_success:
+                _LOGGER.warning(
+                    "Initial Owlet bridge refresh failed (will retry): %s",
+                    bridge.last_exception,
+                )
+            else:
+                _LOGGER.debug(
+                    "Owlet bridge available with %d camera(s)",
+                    len(bridge.data.cameras) if bridge.data else 0,
+                )
+
     runtime = OwletRuntimeData(
         entry_id=entry.entry_id,
         client=client,
         cloud=cloud,
         ayla=ayla,
         aws=aws,
+        live_stream_url=live_stream_url,
+        bridge=bridge,
+        backfill_enabled=bool(
+            entry.options.get(
+                CONF_BACKFILL,
+                entry.data.get(CONF_BACKFILL, DEFAULT_BACKFILL),
+            )
+        ),
     )
+
+    # Native TUTK live streaming: one runtime manager per camera DSN. The
+    # helper binaries are downloaded from our pinned helper release and the
+    # proprietary ThroughTek libraries come from a user-supplied .owletcam
+    # package (prepared from an Owlet Android app the user owns).
+    native_enabled = bool(
+        entry.options.get(
+            CONF_NATIVE_VIDEO,
+            entry.data.get(CONF_NATIVE_VIDEO, DEFAULT_NATIVE_VIDEO),
+        )
+    )
+    if native_enabled and cloud.data is not None:
+        native_root = Path(hass.config.path("owlet_connect")) / "native"
+        adapter = NativeCloudAdapter(client, session)
+        enable_audio = bool(
+            entry.options.get(
+                CONF_NATIVE_AUDIO,
+                entry.data.get(CONF_NATIVE_AUDIO, DEFAULT_NATIVE_AUDIO),
+            )
+        )
+        enable_sensors = bool(
+            entry.options.get(
+                CONF_NATIVE_SENSORS,
+                entry.data.get(CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS),
+            )
+        )
+        managers_by_dsn: dict[str, OwletRuntimeManager] = {}
+        for profile_id, profile in cloud.data.profile_data.items():
+            if not profile.has_camera or not profile.camera_dsn:
+                continue
+            manager = managers_by_dsn.get(profile.camera_dsn)
+            if manager is None:
+                manager = OwletRuntimeManager(
+                    hass,
+                    root=native_root,
+                    client=adapter,
+                    camera_identifier=profile.camera_dsn,
+                    keep_warm=False,
+                    idle_disconnect_timeout=60.0,
+                    no_frame_timeout=15.0,
+                    reconnect_backoff=30.0,
+                    enable_audio=enable_audio,
+                    enable_local_sensors=enable_sensors,
+                )
+                try:
+                    await manager.async_refresh_proprietary_state()
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug(
+                        "Could not inspect native runtime files: %s", err
+                    )
+                managers_by_dsn[profile.camera_dsn] = manager
+            runtime.native_managers[profile_id] = manager
+
     entry.runtime_data = runtime
 
     # Create the account ("hub") device so profile and sock devices can
@@ -139,13 +269,48 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # If a runtime package is already present, prepare/probe the native runtime
+    # automatically in the background (helper download + library checks).
+    for profile_id, manager in runtime.native_managers.items():
+        try:
+            present = manager.snapshot.proprietary_files_present
+        except Exception:  # noqa: BLE001
+            present = False
+        if present:
+            hass.async_create_background_task(
+                _async_probe_native_runtime(manager, profile_id),
+                f"owlet_connect_native_probe_{entry.entry_id}_{profile_id}",
+            )
+
+    # Backfill long-term statistics from Owlet's hourly/daily history once the
+    # sensor entities exist, and again after every successful cloud refresh
+    # (only new/changed points are imported).
+    if runtime.backfill_enabled and "recorder" in hass.config.components:
+
+        def _schedule_backfill() -> None:
+            hass.async_create_task(async_backfill_runtime(hass, runtime))
+
+        _schedule_backfill()
+        entry.async_on_unload(runtime.cloud.async_add_listener(_schedule_backfill))
+
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload an Owlet Connect config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    runtime: OwletRuntimeData | None = entry.runtime_data
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded and runtime is not None:
+        if runtime.bridge is not None:
+            await runtime.bridge.async_shutdown()
+        for manager in set(runtime.native_managers.values()):
+            try:
+                await manager.async_shutdown()
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Native runtime shutdown failed: %s", err)
+    return unloaded
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:

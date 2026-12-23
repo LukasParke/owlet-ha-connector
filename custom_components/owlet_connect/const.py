@@ -12,7 +12,7 @@ from dataclasses import dataclass
 DOMAIN = "owlet_connect"
 NAME = "Owlet Connect"
 MANUFACTURER = "Owlet"
-VERSION = "0.3.3"
+VERSION = "0.4.0"
 
 CONFIGURATION_URL = "https://owletcare.com"
 
@@ -24,15 +24,41 @@ CONF_ENABLE_AYLA = "enable_ayla"
 CONF_LIVE_INTERVAL = "live_interval"
 CONF_CLOUD_INTERVAL = "cloud_interval"
 CONF_ENABLE_CLIPS = "enable_clips"
+CONF_LIVE_STREAM_URL = "live_stream_url"
+CONF_BRIDGE_URL = "bridge_url"
+CONF_BRIDGE_INTERVAL = "bridge_interval"
+CONF_BACKFILL = "backfill_statistics"
+CONF_NATIVE_VIDEO = "native_video"
+CONF_NATIVE_AUDIO = "native_audio"
+CONF_NATIVE_SENSORS = "native_live_sensors"
+CONF_RUNTIME_PACKAGE = "runtime_package"
 
 DEFAULT_ENABLE_AYLA = True
 DEFAULT_ENABLE_CLIPS = True
+DEFAULT_LIVE_STREAM_URL = ""
+DEFAULT_BRIDGE_URL = ""
+DEFAULT_BRIDGE_INTERVAL = 10  # seconds
+DEFAULT_BACKFILL = True
+DEFAULT_NATIVE_VIDEO = True
+DEFAULT_NATIVE_AUDIO = False
+DEFAULT_NATIVE_SENSORS = True
 DEFAULT_LIVE_INTERVAL = 30  # seconds
-DEFAULT_CLOUD_INTERVAL = 900  # seconds
+# Owlet's cloud room-environment history is hourly; a 5-minute poll picks up
+# every new hourly point promptly without hammering the API.
+DEFAULT_CLOUD_INTERVAL = 300  # seconds
 # How many days of recorded camera clips to request from the Owlet API.
 CLIP_LOOKBACK_DAYS = 7
 MIN_UPDATE_INTERVAL = 15
 MAX_UPDATE_INTERVAL = 3600
+MIN_BRIDGE_INTERVAL = 3
+MAX_BRIDGE_INTERVAL = 300
+
+# Static account resources (account, profiles, services, devices) rarely
+# change; they are refreshed at most this often (seconds).
+RESOURCE_REFRESH_SECONDS = 1800
+# When the profile clips list is empty, the heavier account-wide / per-day
+# fallbacks are probed at most this often (seconds).
+CLIP_FULL_PROBE_INTERVAL = 1800
 
 REGION_PROD = "prod"
 REGION_EU = "eu"

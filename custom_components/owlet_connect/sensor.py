@@ -25,6 +25,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .bridge import OwletBridgeCoordinator
 from .coordinator import (
     OwletAylaCoordinator,
     OwletCloudCoordinator,
@@ -50,6 +51,18 @@ class CloudSensorSpec:
     diagnostic: bool = False
     dynamic_unit: str | None = None
     attributes: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class BridgeSensorSpec:
+    """Live room sensor published by an Owlet-To-Rtsp bridge."""
+
+    key: str
+    name: str
+    unit: str | None = None
+    device_class: SensorDeviceClass | None = None
+    state_class: SensorStateClass | None = None
+    icon: str | None = None
 
 
 @dataclass(frozen=True)
@@ -389,6 +402,77 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class NativeSensorSpec:
+    """Live room sensor emitted by the embedded native TUTK helper."""
+
+    attr: str
+    name: str
+    unit: str | None = None
+    device_class: SensorDeviceClass | None = None
+    state_class: SensorStateClass | None = None
+    icon: str | None = None
+
+
+NATIVE_SENSOR_SPECS: tuple[NativeSensorSpec, ...] = (
+    NativeSensorSpec(
+        "temperature", "Native live room temperature",
+        unit=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
+        icon="mdi:thermometer",
+    ),
+    NativeSensorSpec(
+        "humidity", "Native live room humidity", unit="%",
+        device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
+        icon="mdi:water-percent",
+    ),
+    NativeSensorSpec(
+        "sound_level", "Native live room noise", unit="dB",
+        device_class=SensorDeviceClass.SOUND_PRESSURE, state_class=_MEAS,
+        icon="mdi:volume-high",
+    ),
+    NativeSensorSpec(
+        "illuminance", "Native live room brightness", unit="lx",
+        device_class=SensorDeviceClass.ILLUMINANCE, state_class=_MEAS,
+        icon="mdi:brightness-6",
+    ),
+    NativeSensorSpec(
+        "wifi_signal", "Native camera Wi-Fi signal", unit="dBm",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH, state_class=_MEAS,
+        icon="mdi:wifi",
+    ),
+)
+
+
+BRIDGE_SENSOR_SPECS: tuple[BridgeSensorSpec, ...] = (
+    BridgeSensorSpec(
+        "temperature", "Live room temperature", unit=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
+        icon="mdi:thermometer",
+    ),
+    BridgeSensorSpec(
+        "humidity", "Live room humidity", unit="%",
+        device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
+        icon="mdi:water-percent",
+    ),
+    BridgeSensorSpec(
+        "noise", "Live room noise", unit="dB",
+        device_class=SensorDeviceClass.SOUND_PRESSURE, state_class=_MEAS,
+        icon="mdi:volume-high",
+    ),
+    BridgeSensorSpec(
+        "brightness", "Live room brightness", unit="lx",
+        device_class=SensorDeviceClass.ILLUMINANCE, state_class=_MEAS,
+        icon="mdi:brightness-6",
+    ),
+    BridgeSensorSpec(
+        "wifi_rssi", "Live camera Wi-Fi signal", unit="dBm",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH, state_class=_MEAS,
+        icon="mdi:wifi",
+    ),
+)
+
+
 LIVE_SENSOR_SPECS: tuple[LiveSensorSpec, ...] = (
     LiveSensorSpec(
         "ox", "Oxygen saturation", unit="%", state_class=_MEAS,
@@ -666,6 +750,195 @@ class OwletLiveSensor(_OwletSensorBase, CoordinatorEntity[OwletAylaCoordinator])
         return {"label": label} if label is not None else None
 
 
+class OwletBridgeSensor(
+    CoordinatorEntity[OwletBridgeCoordinator], SensorEntity
+):
+    """A live camera room sensor polled from an Owlet-To-Rtsp bridge."""
+
+    def __init__(
+        self,
+        runtime: OwletRuntimeData,
+        profile_id: str,
+        spec: BridgeSensorSpec,
+    ) -> None:
+        assert runtime.bridge is not None
+        CoordinatorEntity.__init__(self, runtime.bridge)
+        self._runtime = runtime
+        self._profile_id = profile_id
+        self._spec = spec
+        self._attr_has_entity_name = True
+        self._attr_name = spec.name
+        self._attr_icon = spec.icon
+        self._attr_native_unit_of_measurement = spec.unit
+        self._attr_device_class = spec.device_class
+        self._attr_state_class = spec.state_class
+        self._attr_unique_id = (
+            f"{runtime.entry_id}_profile_{profile_id}_live_{spec.key}"
+        )
+
+    @property
+    def device_info(self):
+        return profile_device_info(self._runtime, self._profile_id)
+
+    @property
+    def _profile(self):
+        data = self._runtime.cloud.data
+        return data.profile_data.get(self._profile_id) if data else None
+
+    @property
+    def _bridge_data(self):
+        bridge = self._runtime.bridge
+        profile = self._profile
+        if bridge is None or profile is None:
+            return None, None, None
+        return bridge.sensors_for_dsn(profile.camera_dsn)
+
+    @property
+    def available(self) -> bool:
+        if not super().available:
+            return False
+        profile = self._profile
+        bridge = self._runtime.bridge
+        if profile is None or bridge is None or not profile.has_camera:
+            return False
+        return bridge.camera_for_dsn(profile.camera_dsn) is not None
+
+    @property
+    def native_value(self) -> Any:
+        sensors, _ts, _name = self._bridge_data
+        if not isinstance(sensors, dict):
+            return None
+        value = sensors.get(self._spec.key)
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return value
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        _sensors, ts, name = self._bridge_data
+        attrs: dict[str, Any] = {}
+        if ts is not None:
+            attrs["bridge_timestamp"] = ts
+        if name:
+            attrs["bridge_camera"] = name
+        return attrs or None
+
+
+class _OwletNativeEntity(SensorEntity):
+    """Base for sensors backed by the native runtime manager snapshot."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        runtime: OwletRuntimeData,
+        profile_id: str,
+        manager,
+        key: str,
+    ) -> None:
+        self._runtime = runtime
+        self._profile_id = profile_id
+        self._manager = manager
+        self._attr_unique_id = f"{runtime.entry_id}_profile_{profile_id}_{key}"
+
+    @property
+    def device_info(self):
+        return profile_device_info(self._runtime, self._profile_id)
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self._manager.async_add_listener(self.async_write_ha_state)
+        )
+
+
+class OwletNativeStatusSensor(_OwletNativeEntity):
+    """Diagnostic status of the embedded native video runtime."""
+
+    def __init__(self, runtime: OwletRuntimeData, profile_id: str, manager) -> None:
+        super().__init__(runtime, profile_id, manager, "native_status")
+        self._attr_name = "Native video status"
+        self._attr_icon = "mdi:video-check-outline"
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> Any:
+        return self._manager.snapshot.status
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        snap = self._manager.snapshot
+        attrs: dict[str, Any] = {
+            "helper_version": snap.helper_version,
+            "detected_apk_version": snap.detected_apk_version,
+            "libraries_compatible": snap.libraries_compatible,
+            "application_status": snap.application_status,
+            "last_error_code": snap.last_error_code,
+            "stream_available": self._manager.stream_available,
+            "stream_status": snap.stream_status,
+            "stream_healthy": snap.stream_healthy,
+            "stream_frames": snap.stream_frames,
+            "stream_reconnect_count": snap.stream_reconnect_count,
+            "frame_probe_available": self._manager.frame_probe_available,
+            "snapshot_available": self._manager.snapshot_available,
+            "audio_status": snap.audio_status,
+            "local_sensors_enabled": self._manager.local_sensors_enabled,
+            "last_sensor_update_at": (
+                snap.last_sensor_update_at.isoformat()
+                if snap.last_sensor_update_at is not None
+                else None
+            ),
+        }
+        return {key: value for key, value in attrs.items() if value is not None}
+
+
+class OwletNativeSensor(_OwletNativeEntity):
+    """Live camera room sensor exposed by the native TUTK helper."""
+
+    def __init__(
+        self,
+        runtime: OwletRuntimeData,
+        profile_id: str,
+        manager,
+        spec: NativeSensorSpec,
+    ) -> None:
+        super().__init__(runtime, profile_id, manager, f"native_{spec.attr}")
+        self._spec = spec
+        self._attr_name = spec.name
+        self._attr_icon = spec.icon
+        self._attr_native_unit_of_measurement = spec.unit
+        self._attr_device_class = spec.device_class
+        self._attr_state_class = spec.state_class
+
+    @property
+    def available(self) -> bool:
+        return bool(self._manager.local_sensors_enabled)
+
+    @property
+    def native_value(self) -> Any:
+        value = getattr(self._manager.snapshot, self._spec.attr, None)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        updated = self._manager.snapshot.last_sensor_update_at
+        if updated is None:
+            return None
+        return {"updated": updated.isoformat()}
+
+
 # ---------------------------------------------------------------------------
 # Platform setup
 # ---------------------------------------------------------------------------
@@ -718,9 +991,67 @@ async def async_setup_entry(
 
     # Add profile entities first so their devices exist before sock devices
     # reference them via via_device.
+    # ----- Bridge live sensors: one set per profile with a bridge camera -----
+    bridge_profiles: set[str] = set()
+
+    def _add_new_bridge() -> None:
+        if runtime.bridge is None or runtime.bridge.data is None:
+            return
+        cloud_data = runtime.cloud.data
+        if cloud_data is None:
+            return
+        new_entities: list[SensorEntity] = []
+        for profile_id, profile in cloud_data.profile_data.items():
+            if profile_id in bridge_profiles:
+                continue
+            if not profile.has_camera or not profile.camera_dsn:
+                continue
+            if runtime.bridge.camera_for_dsn(profile.camera_dsn) is None:
+                continue
+            bridge_profiles.add(profile_id)
+            for spec in BRIDGE_SENSOR_SPECS:
+                new_entities.append(OwletBridgeSensor(runtime, profile_id, spec))
+        if new_entities:
+            async_add_entities(new_entities)
+
     _add_new_cloud()
     entry.async_on_unload(runtime.cloud.async_add_listener(_add_new_cloud))
 
     _add_new_socks()
     if runtime.ayla is not None:
         entry.async_on_unload(runtime.ayla.async_add_listener(_add_new_socks))
+
+    _add_new_bridge()
+    if runtime.bridge is not None:
+        entry.async_on_unload(runtime.bridge.async_add_listener(_add_new_bridge))
+        entry.async_on_unload(runtime.cloud.async_add_listener(_add_new_bridge))
+
+    # ----- Native runtime sensors: status + live room telemetry -----
+    # Created once a runtime package/extracted files exist (or the runtime has
+    # been prepared), so default installations are not cluttered with runtime
+    # entities before native streaming is set up.
+    native_known: set[str] = set()
+
+    def _add_new_native() -> None:
+        new_entities: list[SensorEntity] = []
+        for profile_id, manager in runtime.native_managers.items():
+            if profile_id in native_known:
+                continue
+            snap = manager.snapshot
+            if not snap.proprietary_files_present and snap.status == "not_prepared":
+                continue
+            native_known.add(profile_id)
+            new_entities.append(
+                OwletNativeStatusSensor(runtime, profile_id, manager)
+            )
+            if manager.local_sensors_enabled:
+                for spec in NATIVE_SENSOR_SPECS:
+                    new_entities.append(
+                        OwletNativeSensor(runtime, profile_id, manager, spec)
+                    )
+        if new_entities:
+            async_add_entities(new_entities)
+
+    _add_new_native()
+    for manager in set(runtime.native_managers.values()):
+        entry.async_on_unload(manager.async_add_listener(_add_new_native))

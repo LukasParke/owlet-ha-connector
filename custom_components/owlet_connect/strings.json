@@ -51,14 +51,35 @@
           "enable_ayla": "Enable live Sock telemetry (Ayla)",
           "live_interval": "Live telemetry interval (seconds)",
           "cloud_interval": "Cloud summary interval (seconds)",
-          "enable_clips": "Enable camera clips (AWS Kinesis Video)"
+          "enable_clips": "Enable camera clips (AWS Kinesis Video)",
+          "bridge_url": "Live video bridge URL (Owlet-To-Rtsp)",
+          "live_stream_url": "Live stream URL override",
+          "bridge_interval": "Bridge live sensor interval (seconds)",
+          "backfill_statistics": "Backfill long-term statistics from Owlet history",
+          "native_video": "Enable native live video streaming (embedded TUTK helper)",
+          "native_audio": "Enable native live stream audio (experimental)",
+          "native_live_sensors": "Enable native live room sensors",
+          "runtime_package": "Upload Owlet app runtime package (.owletcam)"
         },
         "data_description": {
           "live_interval": "How often to poll the sock's REAL_TIME_VITALS property (15-3600 s, default 30).",
-          "cloud_interval": "How often to refresh profiles, insights, sleep window, sleep sessions and camera clips (15-3600 s, default 900).",
-          "enable_clips": "Lists the account's recorded camera clips and exposes a camera entity that streams the latest clip (MP4/HLS via AWS Kinesis Video)."
+          "cloud_interval": "How often to poll insights, sleep window/sessions and camera clips (15-3600 s, default 300). Owlet's room-environment history is hourly.",
+          "enable_clips": "Lists Owlet's recorded camera clips and exposes the clip camera entity / clip sensors. Recorded clips only exist when 'Record a video clip' is enabled in the Owlet app notifications.",
+          "bridge_url": "Optional base URL of an Owlet-To-Rtsp bridge (for example http://192.168.1.10:8088). Enables live video streaming, live snapshots and fine-interval live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal).",
+          "live_stream_url": "Optional explicit RTSP/HLS stream URL used for live video. You can include {dsn} as a placeholder for the camera serial. Overrides the bridge stream URL; recorded clips remain the fallback.",
+          "bridge_interval": "How often to poll the bridge for live room sensors (3-300 s, default 10).",
+          "backfill_statistics": "Import Owlet's hourly/daily environment history and past nightly sleep reports into Home Assistant long-term statistics so history graphs are filled in immediately.",
+          "native_video": "Uses the embedded clean-room native helper with ThroughTek libraries extracted from an Owlet Android app you own (a private .owletcam package prepared with owlet-cam-prepare.pyz). Enables live video in this integration's camera entity, live snapshots and optional live room sensors. No proprietary files are included with this integration.",
+          "native_audio": "Experimental incoming audio over the native stream (AAC-LC). Off by default for stability.",
+          "native_live_sensors": "Exposes live camera room sensors (temperature, humidity, noise, brightness, Wi-Fi signal) while the native stream session is active.",
+          "runtime_package": "Optional: upload a .owletcam package prepared on a computer with owlet-cam-prepare.pyz from an Owlet Android app you legitimately obtained (choose the x86_64 or arm64-v8a ABI matching this host). After upload the helper is downloaded/verified and probed automatically."
         }
       }
+    },
+    "error": {
+      "invalid_bridge_url": "Enter a full http:// or https:// bridge URL, or leave the field empty.",
+      "invalid_live_stream_url": "Enter a full stream URL (rtsp://, rtsps://, http:// or https://), or leave it empty.",
+      "invalid_runtime_package": "The uploaded runtime package could not be stored. Prepare a .owletcam package with owlet-cam-prepare.pyz and try again."
     }
   }
 }

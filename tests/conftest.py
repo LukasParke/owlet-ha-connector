@@ -9,8 +9,16 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Allow Home Assistant to load custom_components.owlet_connect."""
+def auto_enable_custom_integrations(request):
+    """Allow Home Assistant to load custom_components.owlet_connect.
+
+    Tests that use Home Assistant's ``recorder_mock`` need the recorder
+    database configured before the ``hass`` fixture starts, so resolve the
+    recorder fixture first for those tests.
+    """
+    if "recorder_mock" in request.fixturenames:
+        request.getfixturevalue("recorder_mock")
+    request.getfixturevalue("enable_custom_integrations")
     yield
 
 
