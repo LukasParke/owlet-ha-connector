@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0]
+- Options flow is now menu-driven: **General, polling & backfill**, **Native live video, audio & sensors**, **Bridge, stream URL & bridge polling**, then **Save & finish**. Changes are held until Save & finish; URL/upload validation errors stay on the relevant page.
+- Split the 2,300-line integration test module into focused files (`test_lifecycle.py`, `test_camera_clips.py`, `test_cloud_requests.py`, `test_backfill.py`, `test_bridge_native.py`, `test_options_cleanup.py`) with shared helpers in `integration_common.py`.
+- Added vendored-runtime unit tests adapted from upstream ha-owlet-cam v0.9.4: MPEG-TS stream server/muxer, APK/runtime-pack extraction, upload storage, ELF inspection, helper protocol parsers, supervised process runner (media/audio/sensor pipes) and checksum-pinned helper install/download.
+- Test suite grew from 150 to 235 tests; total coverage ~80% (CI enforces a 75% floor via `pytest-cov`).
+- Updated documentation and test layout notes for the menu options flow and reorganized test suite.
+
 ## [0.7.0]
 - Codebase cleanup release (no behaviour change intended):
   - Moved all declarative sensor specs/metadata into `sensor_specs.py` with contract tests (`tests/test_specs.py`) tying specs, extraction output and backfill keys together.

@@ -211,7 +211,7 @@ async def test_audio_http_view_proxies_loopback_stream(
     from custom_components.owlet_connect.const import CONF_ENABLE_AYLA
 
     from .helpers import register_cloud
-    from .test_integration import _make_entry
+    from .integration_common import _make_entry
 
     async def _noop_cb() -> None:
         return None

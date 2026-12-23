@@ -294,60 +294,182 @@ def _store_runtime_package(hass: HomeAssistant, file_id: str) -> None:
 
 
 class OwletConnectOptionsFlow(OptionsFlow):
-    """Options for Owlet Connect (polling, clips, live stream, backfill)."""
+    """Menu-driven options for Owlet Connect.
+
+    Each page edits one area (polling/general, native streaming/audio, bridge
+    or URLs) and returns to the menu; **Save & finish** writes the merged
+    options and reloads the config entry.
+    """
+
+    _MENU = ["general", "native", "bridge", "save"]
+
+    def _pending(self) -> dict[str, Any]:
+        pending = getattr(self, "_pending_options", None)
+        if pending is None:
+            pending = self._resolved_options()
+            self._pending_options = pending
+        return pending
+
+    def _resolved_options(self) -> dict[str, Any]:
+        entry = self.config_entry
+
+        def _value(key: str, fallback: Any) -> Any:
+            return entry.options.get(key, entry.data.get(key, fallback))
+
+        bridge_url = str(_value(CONF_BRIDGE_URL, DEFAULT_BRIDGE_URL) or "").strip()
+        live_stream_url = str(
+            _value(CONF_LIVE_STREAM_URL, DEFAULT_LIVE_STREAM_URL) or ""
+        ).strip()
+        return {
+            CONF_ENABLE_AYLA: bool(_value(CONF_ENABLE_AYLA, DEFAULT_ENABLE_AYLA)),
+            CONF_ENABLE_CLIPS: bool(_value(CONF_ENABLE_CLIPS, DEFAULT_ENABLE_CLIPS)),
+            CONF_NATIVE_VIDEO: bool(_value(CONF_NATIVE_VIDEO, DEFAULT_NATIVE_VIDEO)),
+            CONF_NATIVE_AUDIO: bool(_value(CONF_NATIVE_AUDIO, DEFAULT_NATIVE_AUDIO)),
+            CONF_NATIVE_SENSORS: bool(
+                _value(CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS)
+            ),
+            CONF_AUTO_PREPARE_NATIVE: bool(
+                _value(CONF_AUTO_PREPARE_NATIVE, DEFAULT_AUTO_PREPARE_NATIVE)
+            ),
+            CONF_NATIVE_KEEP_WARM: bool(
+                _value(CONF_NATIVE_KEEP_WARM, DEFAULT_NATIVE_KEEP_WARM)
+            ),
+            CONF_NATIVE_IDLE_TIMEOUT: _int_or(
+                _value(CONF_NATIVE_IDLE_TIMEOUT, DEFAULT_NATIVE_IDLE_TIMEOUT),
+                DEFAULT_NATIVE_IDLE_TIMEOUT,
+            ),
+            CONF_BRIDGE_URL: bridge_url.rstrip("/"),
+            CONF_LIVE_STREAM_URL: live_stream_url,
+            CONF_BRIDGE_INTERVAL: _int_or(
+                _value(CONF_BRIDGE_INTERVAL, DEFAULT_BRIDGE_INTERVAL),
+                DEFAULT_BRIDGE_INTERVAL,
+            ),
+            CONF_BACKFILL: bool(_value(CONF_BACKFILL, DEFAULT_BACKFILL)),
+            CONF_LIVE_INTERVAL: _int_or(
+                _value(CONF_LIVE_INTERVAL, DEFAULT_LIVE_INTERVAL),
+                DEFAULT_LIVE_INTERVAL,
+            ),
+            CONF_CLOUD_INTERVAL: _int_or(
+                _value(CONF_CLOUD_INTERVAL, DEFAULT_CLOUD_INTERVAL),
+                DEFAULT_CLOUD_INTERVAL,
+            ),
+            CONF_ALERT_INTERVAL: _int_or(
+                _value(CONF_ALERT_INTERVAL, DEFAULT_ALERT_INTERVAL),
+                DEFAULT_ALERT_INTERVAL,
+            ),
+        }
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        entry = self.config_entry
-        options = entry.options
+        """Show the options menu."""
+        self._pending()
+        return self.async_show_menu(step_id="init", menu_options=list(self._MENU))
 
-        def _default(key: str, fallback: Any) -> Any:
-            if user_input is not None and key in user_input:
-                return user_input[key]
-            return options.get(key, entry.data.get(key, fallback))
+    async def async_step_save(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Persist all resolved options and finish the flow."""
+        data = self._pending()
+        self._pending_options = None
+        return self.async_create_entry(title="", data=data)
 
+    async def async_step_general(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Edit polling, Ayla/clips/backfill toggles."""
+        pending = self._pending()
+        if user_input is not None:
+            pending.update(
+                {
+                    CONF_ENABLE_AYLA: bool(user_input[CONF_ENABLE_AYLA]),
+                    CONF_ENABLE_CLIPS: bool(user_input[CONF_ENABLE_CLIPS]),
+                    CONF_BACKFILL: bool(
+                        user_input.get(CONF_BACKFILL, DEFAULT_BACKFILL)
+                    ),
+                    CONF_LIVE_INTERVAL: int(user_input[CONF_LIVE_INTERVAL]),
+                    CONF_CLOUD_INTERVAL: int(user_input[CONF_CLOUD_INTERVAL]),
+                    CONF_ALERT_INTERVAL: int(
+                        user_input.get(
+                            CONF_ALERT_INTERVAL, DEFAULT_ALERT_INTERVAL
+                        )
+                    ),
+                }
+            )
+            return await self.async_step_init()
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_ENABLE_AYLA,
+                    default=pending[CONF_ENABLE_AYLA],
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_ENABLE_CLIPS,
+                    default=pending[CONF_ENABLE_CLIPS],
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_BACKFILL,
+                    default=pending[CONF_BACKFILL],
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_LIVE_INTERVAL,
+                    default=pending[CONF_LIVE_INTERVAL],
+                ): vol.All(
+                    vol.Coerce(int),
+                    vol.Range(min=MIN_UPDATE_INTERVAL, max=MAX_UPDATE_INTERVAL),
+                ),
+                vol.Required(
+                    CONF_CLOUD_INTERVAL,
+                    default=pending[CONF_CLOUD_INTERVAL],
+                ): vol.All(
+                    vol.Coerce(int),
+                    vol.Range(min=MIN_UPDATE_INTERVAL, max=MAX_UPDATE_INTERVAL),
+                ),
+                vol.Required(
+                    CONF_ALERT_INTERVAL,
+                    default=pending[CONF_ALERT_INTERVAL],
+                ): vol.All(
+                    vol.Coerce(int),
+                    vol.Range(min=MIN_ALERT_INTERVAL, max=MAX_ALERT_INTERVAL),
+                ),
+            }
+        )
+        return self.async_show_form(step_id="general", data_schema=schema)
+
+    async def async_step_native(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Edit embedded native streaming, audio and room sensors."""
+        pending = self._pending()
         errors: dict[str, str] = {}
         if user_input is not None:
-            bridge_url = str(user_input.get(CONF_BRIDGE_URL, "") or "").strip()
-            bridge_url = bridge_url.rstrip("/")
-            live_stream_url = str(user_input.get(CONF_LIVE_STREAM_URL, "") or "").strip()
-            if bridge_url and not bridge_url.startswith(("http://", "https://")):
-                errors[CONF_BRIDGE_URL] = "invalid_bridge_url"
-            if live_stream_url and "://" not in live_stream_url:
-                errors[CONF_LIVE_STREAM_URL] = "invalid_live_stream_url"
+            file_id = user_input.get(CONF_RUNTIME_PACKAGE)
+            if isinstance(file_id, str) and file_id.strip():
+                try:
+                    await self.hass.async_add_executor_job(
+                        _store_runtime_package, self.hass, file_id.strip()
+                    )
+                except Exception as err:  # noqa: BLE001 - invalid upload
+                    _LOGGER.warning(
+                        "Native runtime package upload failed: %s", err
+                    )
+                    errors["base"] = "invalid_runtime_package"
             if not errors:
-                file_id = user_input.get(CONF_RUNTIME_PACKAGE)
-                if isinstance(file_id, str) and file_id.strip():
-                    try:
-                        await self.hass.async_add_executor_job(
-                            _store_runtime_package, self.hass, file_id.strip()
-                        )
-                    except Exception as err:  # noqa: BLE001 - invalid upload
-                        _LOGGER.warning(
-                            "Native runtime package upload failed: %s", err
-                        )
-                        errors["base"] = "invalid_runtime_package"
-            if not errors:
-                return self.async_create_entry(
-                    data={
-                        CONF_ENABLE_AYLA: bool(user_input[CONF_ENABLE_AYLA]),
-                        CONF_ENABLE_CLIPS: bool(user_input[CONF_ENABLE_CLIPS]),
+                pending.update(
+                    {
                         CONF_NATIVE_VIDEO: bool(
-                            user_input.get(CONF_NATIVE_VIDEO, DEFAULT_NATIVE_VIDEO)
+                            user_input.get(
+                                CONF_NATIVE_VIDEO, DEFAULT_NATIVE_VIDEO
+                            )
                         ),
                         CONF_NATIVE_AUDIO: bool(
-                            user_input.get(CONF_NATIVE_AUDIO, DEFAULT_NATIVE_AUDIO)
+                            user_input.get(
+                                CONF_NATIVE_AUDIO, DEFAULT_NATIVE_AUDIO
+                            )
                         ),
                         CONF_NATIVE_SENSORS: bool(
                             user_input.get(
                                 CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS
-                            )
-                        ),
-                        CONF_AUTO_PREPARE_NATIVE: bool(
-                            user_input.get(
-                                CONF_AUTO_PREPARE_NATIVE,
-                                DEFAULT_AUTO_PREPARE_NATIVE,
                             )
                         ),
                         CONF_NATIVE_KEEP_WARM: bool(
@@ -362,65 +484,36 @@ class OwletConnectOptionsFlow(OptionsFlow):
                                 DEFAULT_NATIVE_IDLE_TIMEOUT,
                             )
                         ),
-                        CONF_BRIDGE_URL: bridge_url,
-                        CONF_LIVE_STREAM_URL: live_stream_url,
-                        CONF_BRIDGE_INTERVAL: int(
+                        CONF_AUTO_PREPARE_NATIVE: bool(
                             user_input.get(
-                                CONF_BRIDGE_INTERVAL, DEFAULT_BRIDGE_INTERVAL
-                            )
-                        ),
-                        CONF_BACKFILL: bool(
-                            user_input.get(CONF_BACKFILL, DEFAULT_BACKFILL)
-                        ),
-                        CONF_LIVE_INTERVAL: int(user_input[CONF_LIVE_INTERVAL]),
-                        CONF_CLOUD_INTERVAL: int(user_input[CONF_CLOUD_INTERVAL]),
-                        CONF_ALERT_INTERVAL: int(
-                            user_input.get(
-                                CONF_ALERT_INTERVAL, DEFAULT_ALERT_INTERVAL
+                                CONF_AUTO_PREPARE_NATIVE,
+                                DEFAULT_AUTO_PREPARE_NATIVE,
                             )
                         ),
                     }
                 )
-
+                return await self.async_step_init()
         schema = vol.Schema(
             {
                 vol.Required(
-                    CONF_ENABLE_AYLA,
-                    default=_default(CONF_ENABLE_AYLA, DEFAULT_ENABLE_AYLA),
-                ): selector.BooleanSelector(),
-                vol.Required(
-                    CONF_ENABLE_CLIPS,
-                    default=_default(CONF_ENABLE_CLIPS, DEFAULT_ENABLE_CLIPS),
-                ): selector.BooleanSelector(),
-                vol.Required(
                     CONF_NATIVE_VIDEO,
-                    default=bool(_default(CONF_NATIVE_VIDEO, DEFAULT_NATIVE_VIDEO)),
+                    default=pending[CONF_NATIVE_VIDEO],
                 ): selector.BooleanSelector(),
                 vol.Required(
                     CONF_NATIVE_AUDIO,
-                    default=bool(_default(CONF_NATIVE_AUDIO, DEFAULT_NATIVE_AUDIO)),
+                    default=pending[CONF_NATIVE_AUDIO],
                 ): selector.BooleanSelector(),
                 vol.Required(
                     CONF_NATIVE_SENSORS,
-                    default=bool(
-                        _default(CONF_NATIVE_SENSORS, DEFAULT_NATIVE_SENSORS)
-                    ),
+                    default=pending[CONF_NATIVE_SENSORS],
                 ): selector.BooleanSelector(),
                 vol.Required(
                     CONF_NATIVE_KEEP_WARM,
-                    default=bool(
-                        _default(CONF_NATIVE_KEEP_WARM, DEFAULT_NATIVE_KEEP_WARM)
-                    ),
+                    default=pending[CONF_NATIVE_KEEP_WARM],
                 ): selector.BooleanSelector(),
                 vol.Required(
                     CONF_NATIVE_IDLE_TIMEOUT,
-                    default=_int_or(
-                        _default(
-                            CONF_NATIVE_IDLE_TIMEOUT,
-                            DEFAULT_NATIVE_IDLE_TIMEOUT,
-                        ),
-                        DEFAULT_NATIVE_IDLE_TIMEOUT,
-                    ),
+                    default=pending[CONF_NATIVE_IDLE_TIMEOUT],
                 ): vol.All(
                     vol.Coerce(int),
                     vol.Range(
@@ -430,12 +523,7 @@ class OwletConnectOptionsFlow(OptionsFlow):
                 ),
                 vol.Required(
                     CONF_AUTO_PREPARE_NATIVE,
-                    default=bool(
-                        _default(
-                            CONF_AUTO_PREPARE_NATIVE,
-                            DEFAULT_AUTO_PREPARE_NATIVE,
-                        )
-                    ),
+                    default=pending[CONF_AUTO_PREPARE_NATIVE],
                 ): selector.BooleanSelector(),
                 vol.Optional(
                     CONF_RUNTIME_PACKAGE,
@@ -444,66 +532,79 @@ class OwletConnectOptionsFlow(OptionsFlow):
                         accept=".owletcam,.apk,.apkm,.xapk,.zip"
                     )
                 ),
+            }
+        )
+        return self.async_show_form(
+            step_id="native", data_schema=schema, errors=errors
+        )
+
+    async def async_step_bridge(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Edit the optional bridge, stream URL override and interval."""
+        pending = self._pending()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            bridge_url = str(user_input.get(CONF_BRIDGE_URL, "") or "").strip()
+            bridge_url = bridge_url.rstrip("/")
+            live_stream_url = str(
+                user_input.get(CONF_LIVE_STREAM_URL, "") or ""
+            ).strip()
+            if bridge_url and not bridge_url.startswith(("http://", "https://")):
+                errors[CONF_BRIDGE_URL] = "invalid_bridge_url"
+            if live_stream_url and "://" not in live_stream_url:
+                errors[CONF_LIVE_STREAM_URL] = "invalid_live_stream_url"
+            if not errors:
+                pending.update(
+                    {
+                        CONF_BRIDGE_URL: bridge_url,
+                        CONF_LIVE_STREAM_URL: live_stream_url,
+                        CONF_BRIDGE_INTERVAL: int(
+                            user_input.get(
+                                CONF_BRIDGE_INTERVAL, DEFAULT_BRIDGE_INTERVAL
+                            )
+                        ),
+                    }
+                )
+                return await self.async_step_init()
+        shown_bridge = (
+            user_input.get(CONF_BRIDGE_URL, pending[CONF_BRIDGE_URL])
+            if user_input is not None
+            else pending[CONF_BRIDGE_URL]
+        )
+        shown_live = (
+            user_input.get(CONF_LIVE_STREAM_URL, pending[CONF_LIVE_STREAM_URL])
+            if user_input is not None
+            else pending[CONF_LIVE_STREAM_URL]
+        )
+        shown_interval = (
+            user_input.get(CONF_BRIDGE_INTERVAL, pending[CONF_BRIDGE_INTERVAL])
+            if user_input is not None
+            else pending[CONF_BRIDGE_INTERVAL]
+        )
+        schema = vol.Schema(
+            {
                 vol.Optional(
                     CONF_BRIDGE_URL,
-                    default=str(
-                        _default(CONF_BRIDGE_URL, DEFAULT_BRIDGE_URL) or ""
-                    ),
+                    default=str(shown_bridge or ""),
                 ): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
                 ),
                 vol.Optional(
                     CONF_LIVE_STREAM_URL,
-                    default=str(
-                        _default(CONF_LIVE_STREAM_URL, DEFAULT_LIVE_STREAM_URL) or ""
-                    ),
+                    default=str(shown_live or ""),
                 ): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
                 ),
                 vol.Required(
                     CONF_BRIDGE_INTERVAL,
-                    default=_int_or(
-                        _default(CONF_BRIDGE_INTERVAL, DEFAULT_BRIDGE_INTERVAL),
-                        DEFAULT_BRIDGE_INTERVAL,
-                    ),
+                    default=_int_or(shown_interval, DEFAULT_BRIDGE_INTERVAL),
                 ): vol.All(
                     vol.Coerce(int),
                     vol.Range(min=MIN_BRIDGE_INTERVAL, max=MAX_BRIDGE_INTERVAL),
                 ),
-                vol.Required(
-                    CONF_BACKFILL,
-                    default=bool(_default(CONF_BACKFILL, DEFAULT_BACKFILL)),
-                ): selector.BooleanSelector(),
-                vol.Required(
-                    CONF_LIVE_INTERVAL,
-                    default=_int_or(
-                        options.get(CONF_LIVE_INTERVAL), DEFAULT_LIVE_INTERVAL
-                    ),
-                ): vol.All(
-                    vol.Coerce(int),
-                    vol.Range(min=MIN_UPDATE_INTERVAL, max=MAX_UPDATE_INTERVAL),
-                ),
-                vol.Required(
-                    CONF_CLOUD_INTERVAL,
-                    default=_int_or(
-                        options.get(CONF_CLOUD_INTERVAL), DEFAULT_CLOUD_INTERVAL
-                    ),
-                ): vol.All(
-                    vol.Coerce(int),
-                    vol.Range(min=MIN_UPDATE_INTERVAL, max=MAX_UPDATE_INTERVAL),
-                ),
-                vol.Required(
-                    CONF_ALERT_INTERVAL,
-                    default=_int_or(
-                        _default(CONF_ALERT_INTERVAL, DEFAULT_ALERT_INTERVAL),
-                        DEFAULT_ALERT_INTERVAL,
-                    ),
-                ): vol.All(
-                    vol.Coerce(int),
-                    vol.Range(min=MIN_ALERT_INTERVAL, max=MAX_ALERT_INTERVAL),
-                ),
             }
         )
         return self.async_show_form(
-            step_id="init", data_schema=schema, errors=errors
+            step_id="bridge", data_schema=schema, errors=errors
         )

@@ -22,7 +22,7 @@ from custom_components.owlet_connect.diagnostics import (
 from custom_components.owlet_connect.extract import ClipInfo
 
 from .helpers import EVENTS_RE, register_cloud
-from .test_integration import _make_entry
+from .integration_common import _make_entry
 
 ALERT_ENTITIES = (
     "binary_sensor.owlet_emma_cry_detected",

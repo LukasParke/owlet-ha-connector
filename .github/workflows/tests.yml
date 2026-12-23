@@ -28,8 +28,8 @@ jobs:
           cache-dependency-path: ${{ matrix.requirements }}
       - name: Install test dependencies
         run: pip install -r ${{ matrix.requirements }}
-      - name: Run tests
-        run: pytest -q
+      - name: Run tests with coverage
+        run: pytest -q --cov=custom_components.owlet_connect --cov-report=term-missing
 
   lint:
     name: Ruff

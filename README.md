@@ -96,7 +96,7 @@ To change the region or re-enter the password later, use the integration's
 three-dot menu → **Reconfigure** (an expired session also triggers a reauth
 prompt automatically).
 
-Options (configurable later from the integration's **Configure** button):
+Options (configurable later from the integration's **Configure** button, which opens menu pages for **General, polling & backfill**, **Native live video, audio & sensors**, and **Bridge, stream URL & bridge polling**; choose **Save & finish** to apply):
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -211,7 +211,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 150 tests
+pytest                                 # 235 tests
 ```
 
 Layout:
@@ -245,8 +245,8 @@ custom_components/owlet_connect/
   entity_cleanup.py  shared entity-registry reconciliation helper
   diagnostics.py     redacted diagnostics
 scripts/owlet_cli.py standalone probe
-tests/               pytest suite (extract, specs, api, aws, ayla, native, audio,
-                     alerts, HA integration, CLI); 150 tests
+tests/               pytest suite (extract, specs, api, aws, ayla, native runtime,
+                     audio, alerts, split HA integration domains, CLI); 235 tests
 docs/                entities, architecture, native runtime, troubleshooting
 ```
 
@@ -271,10 +271,11 @@ Test notes:
 * Entity ids in the tests (`sensor.owlet_emma_total_sleep`,
   `sensor.owlet_smart_sock_3_oxygen_saturation`, …) come from the device names
   in `tests/conftest.py`; adjust them if you rename the sample data.
-* CI (`.github/workflows/tests.yml`) runs the suite on both stacks (HA 2026.10 /
-  Python 3.14 via `requirements-dev.txt`, HA 2025.1 / Python 3.12 via
-  `requirements-dev-legacy.txt`) plus `ruff check` on every push and pull
-  request. Run Ruff locally with `ruff check custom_components tests scripts`.
+* CI (`.github/workflows/tests.yml`) runs the suite with coverage on both
+  stacks (HA 2026.10 / Python 3.14 via `requirements-dev.txt`, HA 2025.1 /
+  Python 3.12 via `requirements-dev-legacy.txt`) plus `ruff check` on every
+  push and pull request. Coverage must stay above 75% (currently ~80%). Run
+  Ruff locally with `ruff check custom_components tests scripts`.
 
 ---
 
