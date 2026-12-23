@@ -128,3 +128,16 @@ def test_bridge_and_native_live_sensor_native_types():
         assert spec.device_class is SensorDeviceClass.SIGNAL_STRENGTH
         assert spec.diagnostic is True
         assert _suggested_precision(spec) == 0
+
+
+def test_today_live_and_bridge_labels_are_distinct():
+    assert _cloud("env_temperature_avg").name == "Room temperature (today)"
+    assert _cloud("env_humidity_avg").name == "Room humidity (today)"
+    assert _cloud("env_noise_avg").name == "Room noise (today)"
+    assert _native("temperature").name == "Room temperature (live)"
+    assert _native("humidity").name == "Room humidity (live)"
+    assert _native("sound_level").name == "Room noise (live)"
+    assert _native("illuminance").name == "Room brightness (live)"
+    assert _native("wifi_signal").name == "Camera Wi-Fi signal (live)"
+    assert _bridge("temperature").name == "Room temperature (bridge)"
+    assert _bridge("wifi_rssi").name == "Camera Wi-Fi signal (bridge)"

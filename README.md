@@ -515,9 +515,10 @@ decoder; the integration adds no extra Python requirements.
 * **Health summary** — `Sock wearing score`, `Age in weeks`, `Pulse rate
   (7-night average)`, `Oxygen (7-night average)`; disabled: `Pulse rate
   trend`, `Oxygen trend`, `Today's health summary`.
-* **Room environment** (only if the account has a camera summary) —
-  * `Room temperature` (native unit follows the API's `temperatureUnit`, HA
-    converts to your unit system), `Room humidity` (%), `Room noise` (dB).
+* **Room environment** (only if the account has a camera summary with data) —
+  * `Room temperature (today)` (today's cloud average; native unit follows the
+    API's `temperatureUnit`, HA converts to your unit system), `Room humidity
+    (today)` (%), `Room noise (today)` (dB).
     Attributes of each primary sensor: `condition`, `weekly_min`, `weekly_max`,
     `weekly_average`, `weekly_average_condition`, `history_average`, `trend`,
     `insight`, `daily` (list of the 7 days with `date`, `label`, `min`, `max`,
@@ -527,28 +528,41 @@ decoder; the integration adds no extra Python requirements.
     `… weekly maximum`, `… history average` — all values from the camera's
     environment insights, each with a `condition` attribute.
   * Disabled: `Room environment insight`.
-* **Cry report** (only if present) — `Cry events` (attributes: `events` list
-  with `start`, `end`, `duration`, `room_temp`, `has_clip`; `clip_count`;
-  `report_date`, `night_window_start`, `night_window_end`;
-  `room_temperature_min/avg/max`; `room_humidity_min/avg/max`), `Cry night
-  quality grade`; disabled: `Cry night quality`, `Cry quiet time`,
-  `Cry insight title`, `Cry insight`.
-* **Camera clips** (only if clips are enabled and the profile has a camera) —
-  `Latest camera clip` (timestamp of the newest clip; attributes `end`,
-  `event`, `name`, `stream`), `Latest camera clip event` (`motion`, `sound`,
-  `crying`); disabled: `Camera clips (last 7 days)`.
-* **Predicted sleep window** (only if present) — `Predicted sleep window
-  start`, `Predicted sleep window end` (text, e.g. `19:45:00`).
+* **Cry report** (only once Owlet has finalized the night's report) —
+  `Cry events` (attributes: `events` list with `start`, `end`,
+  `duration_seconds`, `room_temp`, `has_clip`; `clip_count`; `report_date`,
+  `night_window_start`, `night_window_end`; `room_temperature_min/avg/max`
+  plus `room_temperature_unit`; `room_humidity_min/avg/max`), `Cry night
+  quality grade`, `Cry quiet time` (min); disabled: `Cry night quality`,
+  `Cry insight title`, `Cry insight`. While Owlet reports the night as
+  `IN_PROGRESS` the in-progress payload is ignored and the last finalized
+  report stays visible. Cry event durations are reported by Owlet in seconds
+  (the app formats them as `MM:SS`), hence the attribute name
+  `duration_seconds`.
+* **Camera clips** (only if clips exist for the profile) — `Latest camera clip`
+  (timestamp of the newest clip; attributes `end`, `event`, `name`, `stream`),
+  `Latest camera clip event` (`motion`, `sound`, `crying`); disabled:
+  `Camera clips (last 7 days)`.
+* **Predicted sleep window** (only if a real prediction exists) — `Predicted
+  sleep window start`, `Predicted sleep window end` (text, e.g. `19:45:00`).
+  Owlet's placeholder response (`2026-01-01T00:00:00`–`03:00:00` with no
+  `predictionId`) is ignored.
 * **Sleep sessions** (only if present) — `Last sleep start` (timestamp),
   `Last sleep end` (timestamp), `Last sleep duration` (min), `Last sleep
   type`; disabled: `Sleep (latest day)`, `Sleep sessions (latest day)`,
   `Last sleep origin`.
 * **Binary sensor** — `Sleep in progress` (device class `running`).
 
-> Cloud entities are created on demand: when a new profile or a new data group
-> (camera environment, cry report, camera clips, sleep window, sleep sessions)
-> first appears in a poll, the corresponding entities are added automatically
-> without a reload. Socks discovered by Ayla are added the same way.
+> **Data-only entities.** Sensor groups are only created when Owlet actually
+> returns data for them. On a camera-only account (no sock, no birthdate) the
+> placeholder sleep/health sections, the in-progress cry report, the
+> placeholder sleep window and empty clip lists produce **no** entities at all,
+> instead of a wall of `unknown`/`0` sensors. When a new profile or data group
+> later appears in a poll, its entities are added automatically without a
+> reload. If a group disappears (for example after updating from an older
+> version that created those blank entities), its entities are removed from the
+> entity registry at integration setup/reload and recreated automatically if
+> data ever appears. Socks discovered by Ayla work the same way.
 
 ---
 
@@ -586,12 +600,24 @@ templates:
   `problem`, `running`) with consistent icons (`Awake`, alarms, base station).
 * **Camera**: brand `Owlet`, model `Owlet Camera`; clip and live-sensor
   attributes are filtered so empty/null values are not shown.
+* **Clear source labels**: cloud environment averages are `(today)` (hourly
+  cloud history), native live-stream sensors are `(live)` (fine-grained data
+  from the camera while streaming) and bridge sensors are `(bridge)`. Native
+  live sensors also expose `source: camera_live_stream` and an `updated`
+  timestamp so dashboards/automations can tell fresh camera data apart from
+  the cloud summary.
+* **Cry events** report durations in seconds (`duration_seconds`, matching
+  Owlet's raw payload) and `Cry quiet time` is a native `duration` sensor in
+  minutes; the temperature unit for the cry report's room stats is exposed as
+  `room_temperature_unit`.
 * **Attributes**: timestamps/date values in attributes are ISO-8601 strings,
   daily/hourly environment history stays structured lists, and null
   attributes are omitted.
 * Entity unique ids are unchanged from v0.4.x, so existing entity ids,
   automations and statistics keep working; only friendly names/precision (and
-  the Body position state label) change.
+  the Body position state label) change. Entities whose data group is empty
+  are removed from the registry at startup and recreated with the same unique
+  id if data appears later.
 
 ## Limitations & notes
 
@@ -602,14 +628,16 @@ templates:
 * **Only one control: the base station switch.** No alert pause, threshold or
   other settings writes are exposed (the Ayla client has an
   `async_write_property` helper if you want to build more).
-* **Camera-only accounts and "unknown" sensors.** With an Owlet camera but no
-  sock/birthdate, camera environment data (temperature, humidity, noise) is
-  fully populated, while sock sleep/health fields stay empty by design:
+* **Camera-only accounts.** With an Owlet camera but no sock/birthdate,
+  camera environment data (temperature, humidity, noise) is fully populated,
+  while sock sleep/health payloads are placeholders by design:
   `morningReports` can return `sleepGrade: NO_BIRTHDATE` / `NOT_ENOUGH_DATA`
   with null totals, `healthSummary` says "Use your Dream Sock to unlock
   insights" and `sockWearingScore` is 0. `cryReport` can be
   `nightQualityGrade: IN_PROGRESS` ("In Progress...") until Owlet finalizes
-  the night's report, so the cry event list is empty for that poll.
+  the night's report. Starting with v0.5.1 these placeholder sections (and the
+  placeholder sleep window / empty clip lists) no longer create entities, so a
+  camera-only account only shows camera, environment and live entities.
 * **Why the clips list can be empty.** Owlet only records event clips (~10 s
   each, triggered by cry / sound / motion) when camera notifications for those
   event types are enabled in the Owlet app for at least one device, and clip
@@ -742,7 +770,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 127 tests
+pytest                                 # 130 tests
 ```
 
 Layout:

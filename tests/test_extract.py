@@ -163,10 +163,58 @@ def test_extract_cloud_profile_full_snapshot():
     )
 
 
-def test_extract_cloud_profile_empty_payload_returns_base_groups():
+def test_extract_cloud_profile_empty_payload_returns_no_groups():
     metrics, groups = extract_cloud_profile(None, None, None)
     assert metrics == {}
-    assert groups == {"sleep", "health"}
+    assert groups == set()
+
+
+def test_extract_cloud_profile_ignores_placeholder_sections():
+    # Mirrors a camera-only account: no sock/birthdate, cry report in progress
+    # and the API's placeholder sleep window => no empty groups are created.
+    insights = {
+        "morningReports": [
+            {
+                "reportDateStart": "2026-12-21",
+                "reportDateEnd": "2026-12-22",
+                "sleepGrade": "NO_BIRTHDATE",
+                "totalSleepMinutes": None,
+                "wakings": None,
+                "sleepStateDurationsMinutes": {},
+            }
+        ],
+        "sleepSummary": {
+            "sleepGradeInsight": "Enter birthdate",
+            "nightDurationInsights": {
+                "weeklyAvg": None,
+                "trendInsight": "Enter their birthdate...",
+            },
+            "nightWakingsInsights": {"wakingsAvg": None},
+        },
+        "healthSummary": {
+            "todaysSummary": "Use your Dream Sock to unlock insights.",
+            "sockWearingScore": 0,
+            "ageInWeeks": None,
+            "pulseRateInsights": {"weeklyAvg": None, "trendInsight": "No data"},
+            "oxygenInsights": {"weeklyAvg": None, "trendInsight": "No data"},
+        },
+        "cryReport": {
+            "nightQuality": "In Progress...",
+            "nightQualityGrade": "IN_PROGRESS",
+            "cryInsightTitle": "Copper",
+            "cryInsight": "Almost there!",
+            "reportDateStart": "2026-12-22",
+        },
+    }
+    placeholder_window = {
+        "name": "accounts/umr/profiles/p/sleep-window",
+        "startTime": "2026-01-01T00:00:00+00:00",
+        "endTime": "2026-01-01T03:00:00+00:00",
+        "predictionId": None,
+    }
+    metrics, groups = extract_cloud_profile(insights, placeholder_window, None)
+    assert metrics == {}
+    assert groups == set()
 
 
 def test_extract_cloud_profile_partial_payload():
@@ -178,7 +226,7 @@ def test_extract_cloud_profile_partial_payload():
         }
     }
     metrics, groups = extract_cloud_profile(insights)
-    assert groups == {"sleep", "health", "camera"}
+    assert groups == {"camera"}
     assert metrics["env_temperature_unit"] == "C"
     assert metrics["env_temperature_avg"] == 21.5
     assert metrics["env_temperature_history_avg"] == 21.0
@@ -195,7 +243,7 @@ def test_extract_cloud_profile_temperature_unit_variants():
             }
         }
         metrics, groups = extract_cloud_profile(insights)
-        assert groups == {"sleep", "health", "camera"}
+        assert groups == {"camera"}
         assert metrics["env_temperature_unit"] == unit
         assert metrics["env_temperature_avg"] == 21.5
 
@@ -253,11 +301,12 @@ def test_extract_cloud_profile_cry_events():
     assert events[0] == {
         "start": "2026-12-21T22:00:00-05:00",
         "end": "2026-12-21T22:02:00-05:00",
-        "duration": 120,
+        "duration_seconds": 120,
         "room_temp": 70.0,
         "has_clip": True,
     }
     assert events[1]["has_clip"] is False
+    assert events[1]["duration_seconds"] == 60
     assert "thumbnail" not in events[1]
     assert metrics["cry_clip_count"] == 1
 

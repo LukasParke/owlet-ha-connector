@@ -565,12 +565,22 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 clip_raw = previous.raw.get("clips") or []
                 clip_source = previous.raw.get("clips_source")
         if clips is not None:
-            groups.add("clips")
             metrics.update(extract_clip_metrics(clips))
+            # Only expose the clip sensor group when there are clips; otherwise
+            # they would be permanent "unknown" entities on clip-less accounts.
+            if clips:
+                groups.add("clips")
 
         if previous is not None:
-            # Keep optional sensor groups that were present before, so entities
-            # do not disappear when a single poll returns partial data.
+            # Keep optional sensor groups/metrics that were present before, so
+            # entities do not disappear (and last finalized data, e.g. the
+            # previous night's cry report, stays visible while Owlet rebuilds
+            # the current day's in-progress report). Clip metrics are always
+            # current, never carried over.
+            for key, value in previous.metrics.items():
+                if key.startswith(("clip_", "latest_clip_")):
+                    continue
+                metrics.setdefault(key, value)
             groups |= previous.groups
 
         return profile_id, ProfileCloud(

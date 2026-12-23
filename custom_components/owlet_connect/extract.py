@@ -568,6 +568,68 @@ def _latest_session(sessions: list[Any]) -> dict[str, Any] | None:
     return max(items, key=sort_key)
 
 
+_PLACEHOLDER_SLEEP_GRADES = {"NO_BIRTHDATE", "NOT_ENOUGH_DATA", "IN_PROGRESS", "ERROR"}
+
+
+def _report_has_data(report: Any) -> bool:
+    """Return True when a morning report contains real sleep measurements."""
+    if not isinstance(report, dict):
+        return False
+    grade = to_text(report.get("sleepGrade"))
+    if grade and grade.strip().upper() not in _PLACEHOLDER_SLEEP_GRADES:
+        return True
+    if any(
+        to_num(report.get(key)) is not None
+        for key in ("totalSleepMinutes", "wakings", "longestSleepSegmentMinutes")
+    ):
+        return True
+    durations = report.get("sleepStateDurationsMinutes")
+    return any(to_num(dig(durations, key)) is not None for key in ("15", "8", "1"))
+
+
+def _sleep_window_valid(window: Any) -> bool:
+    """Return False for the API's placeholder sleep window (no prediction)."""
+    if not isinstance(window, dict):
+        return False
+    start = to_text(window.get("startTime"))
+    end = to_text(window.get("endTime"))
+    prediction = to_text(window.get("predictionId"))
+    if prediction:
+        return True
+    if not start and not end:
+        return False
+    # Placeholder returned when no prediction exists:
+    # startTime=2026-01-01T00:00:00+00:00, endTime=2026-01-01T03:00:00+00:00
+    if (
+        start
+        and end
+        and start[4:].startswith("-01-01T00:00:00")
+        and end[4:].startswith("-01-01T03:00:00")
+    ):
+        return False
+    return bool(start and end)
+
+
+def _cry_report_finalized(cry: dict[str, Any]) -> bool:
+    """Return True only when the cry report holds real, finalized data."""
+    if to_num(cry.get("totalCryEvents")) is not None:
+        return True
+    if isinstance(cry.get("cryEvents"), list) and cry["cryEvents"]:
+        return True
+    if any(
+        to_num(dig(cry, "roomTemperature", key)) is not None
+        for key in ("min", "avg", "max")
+    ):
+        return True
+    if any(
+        to_num(dig(cry, "roomHumidity", key)) is not None
+        for key in ("min", "avg", "max")
+    ):
+        return True
+    grade = to_text(cry.get("nightQualityGrade"))
+    return bool(grade and grade.strip().upper() != "IN_PROGRESS")
+
+
 def extract_cloud_profile(
     insights: Any,
     sleep_window: Any = None,
@@ -575,119 +637,170 @@ def extract_cloud_profile(
 ) -> tuple[dict[str, Any], set[str]]:
     """Flatten a profile's cloud payloads.
 
-    Returns ``(metrics, groups)`` where groups lists which optional sensor
-    groups are present in this snapshot: ``sleep``, ``health`` are always
-    included; ``camera``, ``cry``, ``window`` and ``sessions`` depend on data.
+    Returns ``(metrics, groups)``. Sensor groups are only added when the API
+    actually returned data for them (``sleep``, ``health``, ``camera``, ``cry``,
+    ``window``, ``sessions``), so entities are not created for empty/placeholder
+    sections (for example a camera-only account without a sock or birthdate).
     """
     metrics: dict[str, Any] = {}
-    groups: set[str] = {"sleep", "health"}
+    groups: set[str] = set()
     insights = insights if isinstance(insights, dict) else {}
 
     # ----- Latest night's sleep report (morningReports) -----
     report = _latest_report(insights.get("morningReports"))
-    if report:
-        metrics["sleep_grade"] = to_text(report.get("sleepGrade"))
-        metrics["total_sleep_minutes"] = to_num(report.get("totalSleepMinutes"))
-        metrics["wakings"] = to_num(report.get("wakings"))
-        metrics["longest_sleep_segment_minutes"] = to_num(
-            report.get("longestSleepSegmentMinutes")
-        )
-        metrics["sleep_insight_title"] = to_text(report.get("sleepInsightTitle"))
-        metrics["sleep_insight"] = to_text(report.get("sleepInsight"))
-        metrics["sleep_position_insight"] = to_text(report.get("sleepPositionInsight"))
-        metrics["sleep_report_date"] = parse_date(report.get("reportDateStart"))
-        metrics["night_window_start"] = to_text(report.get("nightWindowStart"))
-        metrics["night_window_end"] = to_text(report.get("nightWindowEnd"))
+    if report and _report_has_data(report):
+        report_metrics: dict[str, Any] = {
+            "sleep_grade": to_text(report.get("sleepGrade")),
+            "total_sleep_minutes": to_num(report.get("totalSleepMinutes")),
+            "wakings": to_num(report.get("wakings")),
+            "longest_sleep_segment_minutes": to_num(
+                report.get("longestSleepSegmentMinutes")
+            ),
+            "sleep_insight_title": to_text(report.get("sleepInsightTitle")),
+            "sleep_insight": to_text(report.get("sleepInsight")),
+            "sleep_position_insight": to_text(report.get("sleepPositionInsight")),
+            "sleep_report_date": parse_date(report.get("reportDateStart")),
+            "night_window_start": to_text(report.get("nightWindowStart")),
+            "night_window_end": to_text(report.get("nightWindowEnd")),
+        }
         durations = report.get("sleepStateDurationsMinutes")
-        metrics["deep_sleep_minutes"] = to_num(dig(durations, "15"))
-        metrics["light_sleep_minutes"] = to_num(dig(durations, "8"))
-        metrics["awake_minutes"] = to_num(dig(durations, "1"))
+        report_metrics["deep_sleep_minutes"] = to_num(dig(durations, "15"))
+        report_metrics["light_sleep_minutes"] = to_num(dig(durations, "8"))
+        report_metrics["awake_minutes"] = to_num(dig(durations, "1"))
+        metrics.update(report_metrics)
+        groups.add("sleep")
 
     # ----- Weekly sleep summary -----
     summary = insights.get("sleepSummary")
     if isinstance(summary, dict) and summary:
-        metrics["sleep_grade_insight"] = to_text(summary.get("sleepGradeInsight"))
-        metrics["night_duration_avg"] = to_num(
-            dig(summary, "nightDurationInsights", "weeklyAvg")
-        )
-        metrics["night_duration_trend"] = to_text(
-            dig(summary, "nightDurationInsights", "trendInsight")
-        )
-        metrics["night_wakings_avg"] = to_num(
-            dig(summary, "nightWakingsInsights", "wakingsAvg")
-        )
-        metrics["night_wakings_trend"] = to_text(
-            dig(summary, "nightWakingsInsights", "trendInsight")
-        )
-        metrics["night_stretch_avg"] = to_num(
-            dig(summary, "nightStretchInsights", "stretchDurationAvg")
-        )
-        metrics["night_stretch_trend"] = to_text(
-            dig(summary, "nightStretchInsights", "trendInsight")
-        )
-        metrics["deep_sleep_pct_avg"] = to_num(
-            dig(summary, "nightSleepCycleInsights", "deepPercentageAvg")
-        )
-        metrics["light_sleep_pct_avg"] = to_num(
-            dig(summary, "nightSleepCycleInsights", "lightPercentageAvg")
-        )
-        metrics["awake_pct_avg"] = to_num(
-            dig(summary, "nightSleepCycleInsights", "awakePercentageAvg")
-        )
-        metrics["night_cycle_trend"] = to_text(
-            dig(summary, "nightSleepCycleInsights", "trendInsight")
-        )
-        metrics["core_sleep_onset_avg"] = to_text(
-            dig(summary, "nightRoutineInsights", "coreSleepOnsetTimeAvg")
-        )
-        metrics["night_routine_trend"] = to_text(
-            dig(summary, "nightRoutineInsights", "trendInsight")
-        )
+        summary_metrics: dict[str, Any] = {
+            "sleep_grade_insight": to_text(summary.get("sleepGradeInsight")),
+            "night_duration_avg": to_num(
+                dig(summary, "nightDurationInsights", "weeklyAvg")
+            ),
+            "night_duration_trend": to_text(
+                dig(summary, "nightDurationInsights", "trendInsight")
+            ),
+            "night_wakings_avg": to_num(
+                dig(summary, "nightWakingsInsights", "wakingsAvg")
+            ),
+            "night_wakings_trend": to_text(
+                dig(summary, "nightWakingsInsights", "trendInsight")
+            ),
+            "night_stretch_avg": to_num(
+                dig(summary, "nightStretchInsights", "stretchDurationAvg")
+            ),
+            "night_stretch_trend": to_text(
+                dig(summary, "nightStretchInsights", "trendInsight")
+            ),
+            "deep_sleep_pct_avg": to_num(
+                dig(summary, "nightSleepCycleInsights", "deepPercentageAvg")
+            ),
+            "light_sleep_pct_avg": to_num(
+                dig(summary, "nightSleepCycleInsights", "lightPercentageAvg")
+            ),
+            "awake_pct_avg": to_num(
+                dig(summary, "nightSleepCycleInsights", "awakePercentageAvg")
+            ),
+            "night_cycle_trend": to_text(
+                dig(summary, "nightSleepCycleInsights", "trendInsight")
+            ),
+            "core_sleep_onset_avg": to_text(
+                dig(summary, "nightRoutineInsights", "coreSleepOnsetTimeAvg")
+            ),
+            "night_routine_trend": to_text(
+                dig(summary, "nightRoutineInsights", "trendInsight")
+            ),
+        }
+        if any(
+            summary_metrics.get(key) is not None
+            for key in (
+                "night_duration_avg",
+                "night_wakings_avg",
+                "night_stretch_avg",
+                "deep_sleep_pct_avg",
+                "light_sleep_pct_avg",
+                "awake_pct_avg",
+            )
+        ):
+            metrics.update(summary_metrics)
+            groups.add("sleep")
 
     # ----- Health summary (pulse rate / oxygen / sock wearing) -----
     health = insights.get("healthSummary")
     if isinstance(health, dict) and health:
-        metrics["health_todays_summary"] = to_text(health.get("todaysSummary"))
-        metrics["sock_wearing_score"] = to_num(health.get("sockWearingScore"))
-        metrics["age_in_weeks"] = to_num(health.get("ageInWeeks"))
-        metrics["pulse_rate_weekly_avg"] = to_num(
-            dig(health, "pulseRateInsights", "weeklyAvg")
+        health_metrics: dict[str, Any] = {
+            "health_todays_summary": to_text(health.get("todaysSummary")),
+            "sock_wearing_score": to_num(health.get("sockWearingScore")),
+            "age_in_weeks": to_num(health.get("ageInWeeks")),
+            "pulse_rate_weekly_avg": to_num(
+                dig(health, "pulseRateInsights", "weeklyAvg")
+            ),
+            "pulse_rate_trend": to_text(
+                dig(health, "pulseRateInsights", "trendInsight")
+            ),
+            "pulse_rate_fun_insight": to_text(
+                dig(health, "pulseRateInsights", "funInsight")
+            ),
+            "pulse_rate_comparative_insight": to_text(
+                dig(health, "pulseRateInsights", "comparativeInsight")
+            ),
+            "oxygen_weekly_avg": to_num(
+                dig(health, "oxygenInsights", "weeklyAvg")
+            ),
+            "oxygen_trend": to_text(dig(health, "oxygenInsights", "trendInsight")),
+            "oxygen_fun_insight": to_text(
+                dig(health, "oxygenInsights", "funInsight")
+            ),
+            "oxygen_comparative_insight": to_text(
+                dig(health, "oxygenInsights", "comparativeInsight")
+            ),
+        }
+        wearing = health_metrics.get("sock_wearing_score")
+        has_health = (
+            health_metrics.get("pulse_rate_weekly_avg") is not None
+            or health_metrics.get("oxygen_weekly_avg") is not None
+            or health_metrics.get("age_in_weeks") is not None
+            or (isinstance(wearing, (int, float)) and wearing > 0)
         )
-        metrics["pulse_rate_trend"] = to_text(
-            dig(health, "pulseRateInsights", "trendInsight")
-        )
-        metrics["pulse_rate_fun_insight"] = to_text(
-            dig(health, "pulseRateInsights", "funInsight")
-        )
-        metrics["pulse_rate_comparative_insight"] = to_text(
-            dig(health, "pulseRateInsights", "comparativeInsight")
-        )
-        metrics["oxygen_weekly_avg"] = to_num(
-            dig(health, "oxygenInsights", "weeklyAvg")
-        )
-        metrics["oxygen_trend"] = to_text(
-            dig(health, "oxygenInsights", "trendInsight")
-        )
-        metrics["oxygen_fun_insight"] = to_text(
-            dig(health, "oxygenInsights", "funInsight")
-        )
-        metrics["oxygen_comparative_insight"] = to_text(
-            dig(health, "oxygenInsights", "comparativeInsight")
-        )
+        if has_health:
+            metrics.update(health_metrics)
+            groups.add("health")
 
     # ----- Camera / room environment summary -----
     camera = insights.get("cameraSummary")
     if isinstance(camera, dict) and camera:
-        groups.add("camera")
-        metrics["env_temperature_unit"] = to_text(camera.get("temperatureUnit"))
-        metrics["environment_insight"] = to_text(camera.get("environmentInsight"))
+        env_metrics: dict[str, Any] = {
+            "env_temperature_unit": to_text(camera.get("temperatureUnit")),
+            "environment_insight": to_text(camera.get("environmentInsight")),
+        }
         latest_day = _latest_env_day(camera.get("sevenDay"))
         for prefix, day_key, detail_key in _ENV_METRICS:
-            _extract_env(metrics, camera, latest_day, prefix, day_key, detail_key)
+            _extract_env(env_metrics, camera, latest_day, prefix, day_key, detail_key)
+        has_env = any(
+            env_metrics.get(f"{prefix}_{field}") is not None
+            for prefix, _day, _detail in _ENV_METRICS
+            for field in (
+                "avg",
+                "min",
+                "max",
+                "weekly_avg",
+                "weekly_min",
+                "weekly_max",
+                "history_avg",
+            )
+        ) or any(
+            bool(env_metrics.get(f"{prefix}_{series}"))
+            for prefix, _day, _detail in _ENV_METRICS
+            for series in ("hourly", "daily")
+        )
+        if has_env:
+            metrics.update(env_metrics)
+            groups.add("camera")
 
-    # ----- Cry report -----
+    # ----- Cry report (only once Owlet has finalized the night's report) -----
     cry = insights.get("cryReport")
-    if isinstance(cry, dict) and cry:
+    if isinstance(cry, dict) and cry and _cry_report_finalized(cry):
         groups.add("cry")
         metrics["cry_total_events"] = to_num(cry.get("totalCryEvents"))
         metrics["cry_report_date"] = parse_date(cry.get("reportDateStart"))
@@ -722,7 +835,9 @@ def extract_cloud_profile(
                     {
                         "start": start.isoformat() if start else None,
                         "end": end.isoformat() if end else None,
-                        "duration": to_num(item.get("duration")),
+                        # Owlet reports the event duration in seconds (the
+                        # app formats it as MM:SS).
+                        "duration_seconds": to_num(item.get("duration")),
                         "room_temp": to_num(item.get("roomTemp")),
                         "has_clip": bool(item.get("kinesisVideoStream")),
                     }
@@ -731,12 +846,8 @@ def extract_cloud_profile(
         metrics["cry_events"] = cry_events
         metrics["cry_clip_count"] = sum(1 for item in cry_events if item["has_clip"])
 
-    # ----- Sleep window (prediction) -----
-    if isinstance(sleep_window, dict) and (
-        sleep_window.get("startTime")
-        or sleep_window.get("endTime")
-        or sleep_window.get("name")
-    ):
+    # ----- Sleep window (prediction; ignore the placeholder response) -----
+    if _sleep_window_valid(sleep_window):
         groups.add("window")
         metrics["sleep_window_name"] = to_text(sleep_window.get("name"))
         metrics["sleep_window_start"] = text_or_num(sleep_window.get("startTime"))

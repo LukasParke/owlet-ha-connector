@@ -30,6 +30,7 @@ from homeassistant.const import (
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -245,18 +246,18 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     # ----- Camera / room environment summary -----
     CloudSensorSpec(
-        "env_temperature_avg", "Room temperature", "camera",
+        "env_temperature_avg", "Room temperature (today)", "camera",
         device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
         dynamic_unit="temperature", icon="mdi:thermometer",
         attributes=_TEMP_ATTRS,
     ),
     CloudSensorSpec(
-        "env_humidity_avg", "Room humidity", "camera",
+        "env_humidity_avg", "Room humidity (today)", "camera",
         unit=PERCENTAGE, device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent", attributes=_HUMIDITY_ATTRS,
     ),
     CloudSensorSpec(
-        "env_noise_avg", "Room noise", "camera",
+        "env_noise_avg", "Room noise (today)", "camera",
         unit=UnitOfSoundPressure.DECIBEL, device_class=SensorDeviceClass.SOUND_PRESSURE,
         state_class=_MEAS, icon="mdi:volume-high", attributes=_NOISE_ATTRS,
     ),
@@ -335,6 +336,7 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
             ("cry_room_humidity_min", "room_humidity_min"),
             ("cry_room_humidity_avg", "room_humidity_avg"),
             ("cry_room_humidity_max", "room_humidity_max"),
+            ("env_temperature_unit", "room_temperature_unit"),
         ),
     ),
     CloudSensorSpec(
@@ -348,7 +350,7 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     CloudSensorSpec(
         "cry_quiet_time", "Cry quiet time", "cry",
         unit=UnitOfTime.MINUTES, device_class=_DURATION, state_class=_MEAS,
-        icon="mdi:volume-off", enabled_default=False,
+        icon="mdi:volume-off",
     ),
     CloudSensorSpec(
         "cry_insight_title", "Cry insight title", "cry",
@@ -440,28 +442,28 @@ class NativeSensorSpec:
 
 NATIVE_SENSOR_SPECS: tuple[NativeSensorSpec, ...] = (
     NativeSensorSpec(
-        "temperature", "Native room temperature",
+        "temperature", "Room temperature (live)",
         unit=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
         icon="mdi:thermometer",
     ),
     NativeSensorSpec(
-        "humidity", "Native room humidity", unit=PERCENTAGE,
+        "humidity", "Room humidity (live)", unit=PERCENTAGE,
         device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent",
     ),
     NativeSensorSpec(
-        "sound_level", "Native room noise", unit=UnitOfSoundPressure.DECIBEL,
+        "sound_level", "Room noise (live)", unit=UnitOfSoundPressure.DECIBEL,
         device_class=SensorDeviceClass.SOUND_PRESSURE, state_class=_MEAS,
         icon="mdi:volume-high",
     ),
     NativeSensorSpec(
-        "illuminance", "Native room brightness", unit=LIGHT_LUX,
+        "illuminance", "Room brightness (live)", unit=LIGHT_LUX,
         device_class=SensorDeviceClass.ILLUMINANCE, state_class=_MEAS,
         icon="mdi:brightness-6",
     ),
     NativeSensorSpec(
-        "wifi_signal", "Native camera Wi-Fi signal",
+        "wifi_signal", "Camera Wi-Fi signal (live)",
         unit=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
         device_class=SensorDeviceClass.SIGNAL_STRENGTH, state_class=_MEAS,
         icon="mdi:wifi", diagnostic=True,
@@ -471,27 +473,27 @@ NATIVE_SENSOR_SPECS: tuple[NativeSensorSpec, ...] = (
 
 BRIDGE_SENSOR_SPECS: tuple[BridgeSensorSpec, ...] = (
     BridgeSensorSpec(
-        "temperature", "Live room temperature", unit=UnitOfTemperature.CELSIUS,
+        "temperature", "Room temperature (bridge)", unit=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE, state_class=_MEAS,
         icon="mdi:thermometer",
     ),
     BridgeSensorSpec(
-        "humidity", "Live room humidity", unit=PERCENTAGE,
+        "humidity", "Room humidity (bridge)", unit=PERCENTAGE,
         device_class=SensorDeviceClass.HUMIDITY, state_class=_MEAS,
         icon="mdi:water-percent",
     ),
     BridgeSensorSpec(
-        "noise", "Live room noise", unit=UnitOfSoundPressure.DECIBEL,
+        "noise", "Room noise (bridge)", unit=UnitOfSoundPressure.DECIBEL,
         device_class=SensorDeviceClass.SOUND_PRESSURE, state_class=_MEAS,
         icon="mdi:volume-high",
     ),
     BridgeSensorSpec(
-        "brightness", "Live room brightness", unit=LIGHT_LUX,
+        "brightness", "Room brightness (bridge)", unit=LIGHT_LUX,
         device_class=SensorDeviceClass.ILLUMINANCE, state_class=_MEAS,
         icon="mdi:brightness-6",
     ),
     BridgeSensorSpec(
-        "wifi_rssi", "Live camera Wi-Fi signal",
+        "wifi_rssi", "Camera Wi-Fi signal (bridge)",
         unit=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
         device_class=SensorDeviceClass.SIGNAL_STRENGTH, state_class=_MEAS,
         icon="mdi:wifi", diagnostic=True,
@@ -997,7 +999,7 @@ class OwletNativeSensor(_OwletNativeEntity):
         updated = self._manager.snapshot.last_sensor_update_at
         if updated is None:
             return None
-        return {"updated": updated.isoformat()}
+        return {"updated": updated.isoformat(), "source": "camera_live_stream"}
 
 
 # ---------------------------------------------------------------------------
@@ -1075,7 +1077,46 @@ async def async_setup_entry(
         if new_entities:
             async_add_entities(new_entities)
 
+    def _cleanup_stale_cloud_entities() -> None:
+        """Remove previously created cloud sensors whose data group is empty.
+
+        Older versions always created sleep/health/cry/clip sensors even when
+        the account had no sock, no birthdate or no finalized report, leaving
+        many unknown/zero entities. Registry entries for absent groups are
+        removed here; they are recreated automatically if data appears later.
+        """
+        data = runtime.cloud.data
+        if data is None:
+            return
+        registry = er.async_get(hass)
+        prefix = f"{runtime.entry_id}_profile_"
+        for reg_entry in list(
+            er.async_entries_for_config_entry(registry, entry.entry_id)
+        ):
+            if not reg_entry.entity_id.startswith("sensor."):
+                continue
+            uid = reg_entry.unique_id
+            if not uid.startswith(prefix):
+                continue
+            rest = uid[len(prefix):]
+            matched_spec: CloudSensorSpec | None = None
+            profile_id = ""
+            for spec in CLOUD_SENSOR_SPECS:
+                suffix = f"_{spec.key}"
+                if rest.endswith(suffix):
+                    matched_spec = spec
+                    profile_id = rest[: -len(suffix)]
+                    break
+            if matched_spec is None:
+                continue
+            profile = data.profile_data.get(profile_id)
+            if profile is not None and matched_spec.group in profile.groups:
+                continue
+            registry.async_remove(reg_entry.entity_id)
+            hass.states.async_remove(reg_entry.entity_id)
+
     _add_new_cloud()
+    _cleanup_stale_cloud_entities()
     entry.async_on_unload(runtime.cloud.async_add_listener(_add_new_cloud))
 
     _add_new_socks()

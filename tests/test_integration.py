@@ -244,20 +244,20 @@ async def test_setup_entry_creates_cloud_and_sock_entities(hass: HomeAssistant, 
     assert state.state == "92"
 
     # Environment (native °F, converted by HA to the test unit system)
-    state = hass.states.get("sensor.owlet_emma_room_temperature")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
     assert state is not None
     assert float(state.state) == pytest.approx(21.67, abs=0.1)
     assert state.attributes["condition"] == "IN_RANGE"
     assert state.attributes["weekly_min"] == 66.0
     assert state.attributes["device_class"] == "temperature"
-    temp_entity = hass.data["sensor"].get_entity("sensor.owlet_emma_room_temperature")
+    temp_entity = hass.data["sensor"].get_entity("sensor.owlet_emma_room_temperature_today")
     assert temp_entity.suggested_display_precision == 1
 
-    state = hass.states.get("sensor.owlet_emma_room_humidity")
+    state = hass.states.get("sensor.owlet_emma_room_humidity_today")
     assert state is not None
     assert state.state == "43.0"
 
-    state = hass.states.get("sensor.owlet_emma_room_noise")
+    state = hass.states.get("sensor.owlet_emma_room_noise_today")
     assert state is not None
     assert state.state == "38.0"
 
@@ -623,7 +623,7 @@ async def test_cloud_entities_appear_when_new_groups_show_up(
 
     # First insights response had no cameraSummary / cryReport.
     assert hass.states.get("sensor.owlet_emma_total_sleep").state == "612"
-    assert hass.states.get("sensor.owlet_emma_room_temperature") is None
+    assert hass.states.get("sensor.owlet_emma_room_temperature_today") is None
     assert hass.states.get("sensor.owlet_emma_cry_events") is None
 
     # Next poll returns the full insights payload; the previously missing
@@ -631,7 +631,7 @@ async def test_cloud_entities_appear_when_new_groups_show_up(
     await entry.runtime_data.cloud.async_refresh()
     await hass.async_block_till_done()
 
-    state = hass.states.get("sensor.owlet_emma_room_temperature")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
     assert state is not None
     assert float(state.state) == pytest.approx(21.67, abs=0.1)
     state = hass.states.get("sensor.owlet_emma_cry_events")
@@ -917,7 +917,7 @@ async def test_environment_detail_sensors_and_attributes(
     await hass.async_block_till_done()
 
     # Primary room sensors expose the full daily / hourly / history data.
-    state = hass.states.get("sensor.owlet_emma_room_temperature")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
     assert state is not None
     assert state.attributes["history_average"] == 70.1
     assert state.attributes["weekly_average_condition"] == "IN_RANGE"
@@ -983,15 +983,23 @@ async def test_environment_detail_sensors_and_attributes(
     events = state.attributes["events"]
     assert len(events) == 2
     assert events[0]["start"].startswith("2026-12-21T22:00:00")
-    assert events[0]["duration"] == 120
+    assert events[0]["duration_seconds"] == 120
     assert events[0]["room_temp"] == 70.0
     assert events[0]["has_clip"] is True
     assert events[1]["has_clip"] is False
     assert state.attributes["room_temperature_avg"] == 70.5
+    assert state.attributes["room_temperature_unit"] == "F"
     assert state.attributes["room_humidity_avg"] == 42.0
     assert state.attributes["report_date"] == "2026-12-21"
     assert state.attributes["night_window_start"] == "19:30:00"
     assert state.attributes["night_window_end"] == "07:00:00"
+    # Quiet time is a native duration sensor in minutes (enabled now that cry
+    # data is present).
+    state = hass.states.get("sensor.owlet_emma_cry_quiet_time")
+    assert state is not None
+    assert state.state == "420"
+    assert state.attributes["unit_of_measurement"] == "min"
+    assert state.attributes["device_class"] == "duration"
 
 
 async def test_reconfigure_flow_updates_password(hass: HomeAssistant, aioclient_mock):
@@ -1095,7 +1103,7 @@ async def test_insights_sends_enum_temperature_unit_and_retries_reduced(
     await hass.async_block_till_done()
 
     # The reduced request succeeded and all groups (incl. camera/cry) exist.
-    state = hass.states.get("sensor.owlet_emma_room_temperature")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
     assert state is not None
     assert state.state != "unknown"
     assert hass.states.get("sensor.owlet_emma_total_sleep").state == "612"
@@ -1231,8 +1239,9 @@ async def test_camera_exposes_clip_status_when_no_clips(
     assert state.attributes["clips_status"]["clips_profile"] == "ok (0 clip(s))"
     assert state.attributes["clips_status"]["clips_account"] == "ok (0 total, 0 for profile)"
     assert state.attributes["clips_status"]["clips_today"] == "ok (0 clip(s))"
-    # Clip sensors still exist (clips group is present) but are unknown.
-    assert hass.states.get("sensor.owlet_emma_latest_camera_clip").state == "unknown"
+    # No clips => no permanent unknown/zero clip sensors are created.
+    assert hass.states.get("sensor.owlet_emma_latest_camera_clip") is None
+    assert hass.states.get("sensor.owlet_emma_latest_camera_clip_event") is None
 
     # The exact empty clip bodies are captured for diagnostics (but kept out
     # of the compact camera state attributes).
@@ -1319,11 +1328,11 @@ async def test_backfill_imports_environment_and_sleep_statistics(
         hass,
         start,
         end,
-        {"sensor.owlet_emma_room_temperature"},
+        {"sensor.owlet_emma_room_temperature_today"},
         "hour",
         None,
         {"mean", "min", "max"},
-    )["sensor.owlet_emma_room_temperature"]
+    )["sensor.owlet_emma_room_temperature_today"]
     def _by_time(rows):
         return {
             datetime.fromtimestamp(row["start"], tz=timezone.utc): row for row in rows
@@ -1342,16 +1351,16 @@ async def test_backfill_imports_environment_and_sleep_statistics(
     assert day21["mean"] == pytest.approx(21.667, abs=0.01)  # 71 °F
 
     humidity_stats = statistics_during_period(
-        hass, start, end, {"sensor.owlet_emma_room_humidity"}, "hour", None, {"mean", "min", "max"}
-    )["sensor.owlet_emma_room_humidity"]
+        hass, start, end, {"sensor.owlet_emma_room_humidity_today"}, "hour", None, {"mean", "min", "max"}
+    )["sensor.owlet_emma_room_humidity_today"]
     humidity_by_time = _by_time(humidity_stats)
     assert humidity_by_time[datetime(2026, 12, 22, 8, tzinfo=timezone.utc)]["mean"] == 42.0
     assert humidity_by_time[datetime(2026, 12, 20, 20, tzinfo=timezone.utc)]["mean"] == 40.0
     assert humidity_by_time[datetime(2026, 12, 20, 20, tzinfo=timezone.utc)]["max"] == 50.0
 
     noise_stats = statistics_during_period(
-        hass, start, end, {"sensor.owlet_emma_room_noise"}, "hour", None, {"mean", "min", "max"}
-    )["sensor.owlet_emma_room_noise"]
+        hass, start, end, {"sensor.owlet_emma_room_noise_today"}, "hour", None, {"mean", "min", "max"}
+    )["sensor.owlet_emma_room_noise_today"]
     noise_by_time = _by_time(noise_stats)
     assert noise_by_time[datetime(2026, 12, 22, 9, tzinfo=timezone.utc)]["mean"] == 38.0
     assert noise_by_time[datetime(2026, 12, 21, 20, tzinfo=timezone.utc)]["mean"] == 38.0
@@ -1399,12 +1408,12 @@ async def test_backfill_can_be_disabled(recorder_mock, hass: HomeAssistant, aioc
         hass,
         datetime(2026, 12, 19, tzinfo=timezone.utc),
         datetime(2026, 12, 23, tzinfo=timezone.utc),
-        {"sensor.owlet_emma_room_temperature"},
+        {"sensor.owlet_emma_room_temperature_today"},
         "hour",
         None,
         {"mean"},
     )
-    assert stats.get("sensor.owlet_emma_room_temperature", []) == []
+    assert stats.get("sensor.owlet_emma_room_temperature_today", []) == []
     assert entry.runtime_data.backfill_seen == {}
 
 
@@ -1504,14 +1513,14 @@ async def test_bridge_live_stream_sensors_and_snapshot(hass: HomeAssistant, aioc
     await hass.async_block_till_done()
 
     # Fine-interval live room sensors from the bridge (/api/vitals).
-    state = hass.states.get("sensor.owlet_emma_live_room_temperature")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_bridge")
     assert state is not None
     assert float(state.state) == pytest.approx(21.5)
     assert state.attributes["bridge_camera"] == "nursery"
-    assert hass.states.get("sensor.owlet_emma_live_room_humidity").state == "48.2"
-    assert hass.states.get("sensor.owlet_emma_live_room_noise").state == "36.1"
-    assert hass.states.get("sensor.owlet_emma_live_room_brightness").state == "120.0"
-    assert hass.states.get("sensor.owlet_emma_live_camera_wi_fi_signal").state == "-55"
+    assert hass.states.get("sensor.owlet_emma_room_humidity_bridge").state == "48.2"
+    assert hass.states.get("sensor.owlet_emma_room_noise_bridge").state == "36.1"
+    assert hass.states.get("sensor.owlet_emma_room_brightness_bridge").state == "120.0"
+    assert hass.states.get("sensor.owlet_emma_camera_wi_fi_signal_bridge").state == "-55"
 
     # The bridge /api/vitals endpoint was polled with metric units.
     vitals_calls = [
@@ -1562,7 +1571,7 @@ async def test_bridge_unavailable_falls_back_to_clips(hass: HomeAssistant, aiocl
 
     # Bridge is down, but setup survives and no live sensors are created.
     assert entry.state is config_entries.ConfigEntryState.LOADED
-    assert hass.states.get("sensor.owlet_emma_live_room_temperature") is None
+    assert hass.states.get("sensor.owlet_emma_room_temperature_bridge") is None
     camera = hass.data["camera"].get_entity("camera.owlet_emma_camera")
     assert camera is not None
     assert await camera.stream_source() == HLS_PLAYBACK_URL
@@ -1630,7 +1639,7 @@ class _FakeNativeSnapshot:
             stream_frames=0,
             stream_reconnect_count=0,
             audio_status="disabled",
-            last_sensor_update_at=None,
+            last_sensor_update_at=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
             frame_probe=None,
             last_frame_probe=None,
             last_snapshot_at=None,
@@ -1728,13 +1737,15 @@ async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioc
     assert state.state == "ready"
     assert state.attributes["stream_available"] is True
     assert state.attributes["local_sensors_enabled"] is True
-    state = hass.states.get("sensor.owlet_emma_native_room_temperature")
+    state = hass.states.get("sensor.owlet_emma_room_temperature_live")
     assert state is not None
     assert float(state.state) == pytest.approx(22.0)
-    assert hass.states.get("sensor.owlet_emma_native_room_humidity").state == "50"
-    assert hass.states.get("sensor.owlet_emma_native_room_noise").state == "40"
-    assert hass.states.get("sensor.owlet_emma_native_room_brightness").state == "300"
-    assert hass.states.get("sensor.owlet_emma_native_camera_wi_fi_signal").state == "-60"
+    assert state.attributes["source"] == "camera_live_stream"
+    assert state.attributes["updated"].startswith("2026-12-22T10:00:00")
+    assert hass.states.get("sensor.owlet_emma_room_humidity_live").state == "50"
+    assert hass.states.get("sensor.owlet_emma_room_noise_live").state == "40"
+    assert hass.states.get("sensor.owlet_emma_room_brightness_live").state == "300"
+    assert hass.states.get("sensor.owlet_emma_camera_wi_fi_signal_live").state == "-60"
 
     # Camera exists without clips (native-only) and streams the loopback source.
     camera_state = hass.states.get("camera.owlet_emma_camera")
@@ -1874,7 +1885,7 @@ async def test_options_flow_validates_urls_and_saves_bridge_settings(
     assert entry.options[CONF_BACKFILL] is False
     assert entry.state is config_entries.ConfigEntryState.LOADED
     # Reloaded with the bridge: live sensors exist and the camera uses the bridge.
-    assert hass.states.get("sensor.owlet_emma_live_room_temperature") is not None
+    assert hass.states.get("sensor.owlet_emma_room_temperature_bridge") is not None
     assert (
         hass.states.get("camera.owlet_emma_camera").attributes["stream_mode"]
         == "live_bridge"
@@ -2017,3 +2028,140 @@ async def test_native_runtime_auto_prepare_can_be_disabled(
     assert entry.runtime_data.auto_prepare_native is False
     # No native package and auto-prepare off: no native entities are created.
     assert hass.states.get("sensor.owlet_emma_native_video_status") is None
+
+
+async def test_stale_empty_entities_are_cleaned_up_and_only_data_shown(
+    hass: HomeAssistant, aioclient_mock
+):
+    """Camera-only accounts: placeholder sleep/health/cry/window/clip sensors
+    are removed from the registry instead of showing unknown/zero forever."""
+    placeholder_insights = {
+        "morningReports": [
+            {
+                "reportDateStart": "2026-12-21",
+                "reportDateEnd": "2026-12-22",
+                "sleepGrade": "NO_BIRTHDATE",
+                "totalSleepMinutes": None,
+                "wakings": None,
+                "sleepStateDurationsMinutes": {},
+            }
+        ],
+        "sleepSummary": {
+            "sleepGradeInsight": "Enter birthdate",
+            "nightDurationInsights": {
+                "weeklyAvg": None,
+                "trendInsight": "Enter their birthdate",
+            },
+            "nightWakingsInsights": {"wakingsAvg": None},
+        },
+        "healthSummary": {
+            "todaysSummary": "Use your Dream Sock to unlock insights.",
+            "sockWearingScore": 0,
+            "ageInWeeks": None,
+            "pulseRateInsights": {"weeklyAvg": None, "trendInsight": "No data"},
+            "oxygenInsights": {"weeklyAvg": None, "trendInsight": "No data"},
+        },
+        "cameraSummary": INSIGHTS["cameraSummary"],
+        "cryReport": {
+            "nightWindowStart": "19:30",
+            "nightWindowEnd": "07:30",
+            "reportDateStart": "2026-12-22",
+            "nightQuality": "In Progress...",
+            "nightQualityGrade": "IN_PROGRESS",
+            "cryInsightTitle": "Copper",
+            "cryInsight": "Almost there!",
+        },
+    }
+    placeholder_window = {
+        "name": "accounts/acct-key-1/profiles/profile-1/sleep-window",
+        "startTime": "2026-01-01T00:00:00+00:00",
+        "endTime": "2026-01-01T03:00:00+00:00",
+        "predictionId": None,
+    }
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+
+    aioclient_mock.post(IDENTITY_RE, json=FIREBASE_SIGNIN)
+    aioclient_mock.get(ACCOUNT_URL, json=ACCOUNT)
+    aioclient_mock.get(PROFILES_URL, json={"profiles": PROFILES})
+    aioclient_mock.get(SERVICES_URL, json={"services": SERVICES})
+    aioclient_mock.get(DEVICES_URL, json={"devices": DEVICES})
+    aioclient_mock.get(
+        INSIGHTS_RE,
+        side_effect=sequence({"json": INSIGHTS}, {"json": placeholder_insights}),
+    )
+    aioclient_mock.get(
+        SLEEP_WINDOW_URL,
+        side_effect=sequence({"json": SLEEP_WINDOW}, {"json": placeholder_window}),
+    )
+    sessions_available = {"value": True}
+
+    async def _sessions_side_effect(method, url, data):
+        from pytest_homeassistant_custom_component.test_util.aiohttp import (
+            AiohttpClientMockResponse as _Resp,
+        )
+
+        payload = SLEEP_SESSIONS if sessions_available["value"] else {"owletDays": []}
+        return _Resp(method=method, url=url, json=payload)
+
+    aioclient_mock.get(SLEEP_SESSIONS_RE, side_effect=_sessions_side_effect)
+    clips_available = {"value": True}
+
+    async def _clips_side_effect(method, url, data):
+        from pytest_homeassistant_custom_component.test_util.aiohttp import (
+            AiohttpClientMockResponse as _Resp,
+        )
+
+        payload = {"clips": CLIPS if clips_available["value"] else []}
+        return _Resp(method=method, url=url, json=payload)
+
+    aioclient_mock.get(CLIPS_RE, side_effect=_clips_side_effect)
+    aioclient_mock.get(ACCOUNT_CLIPS_URL, json={"clips": []})
+
+    # First setup: full data -> all optional groups/entities are created.
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    for entity_id in (
+        "sensor.owlet_emma_sleep_grade",
+        "sensor.owlet_emma_total_sleep",
+        "sensor.owlet_emma_sock_wearing_score",
+        "sensor.owlet_emma_predicted_sleep_window_start",
+        "sensor.owlet_emma_cry_events",
+        "sensor.owlet_emma_latest_camera_clip",
+        "sensor.owlet_emma_room_temperature_today",
+    ):
+        assert hass.states.get(entity_id) is not None, entity_id
+
+    # Reload with a camera-only style account: no sock, no birthdate, cry report
+    # in progress, placeholder sleep window, no recorded clips.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    clips_available["value"] = False
+    sessions_available["value"] = False
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Only data-bearing groups remain.
+    profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
+    assert profile.groups == {"camera"}
+    # Camera environment data is shown...
+    state = hass.states.get("sensor.owlet_emma_room_temperature_today")
+    assert state is not None
+    assert hass.states.get("sensor.owlet_emma_room_temperature_live") is None
+    # ...while sleep/health/window/cry/clip entities were removed.
+    for entity_id in (
+        "sensor.owlet_emma_sleep_grade",
+        "sensor.owlet_emma_total_sleep",
+        "sensor.owlet_emma_sock_wearing_score",
+        "sensor.owlet_emma_predicted_sleep_window_start",
+        "sensor.owlet_emma_cry_events",
+        "sensor.owlet_emma_latest_camera_clip",
+        "sensor.owlet_emma_latest_camera_clip_event",
+    ):
+        assert hass.states.get(entity_id) is None, entity_id
+    from homeassistant.helpers import entity_registry as er
+    registry = er.async_get(hass)
+    assert registry.async_get("sensor.owlet_emma_sleep_grade") is None
+    assert registry.async_get("sensor.owlet_emma_cry_events") is None
+    assert registry.async_get("sensor.owlet_emma_latest_camera_clip") is None
+    assert registry.async_get("sensor.owlet_emma_room_temperature_today") is not None

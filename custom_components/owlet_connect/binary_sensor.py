@@ -18,6 +18,7 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -245,9 +246,33 @@ async def async_setup_entry(
         if new_entities:
             async_add_entities(new_entities)
 
+    def _cleanup_stale_cloud_binary() -> None:
+        """Remove a previously created sleep-in-progress sensor without sessions."""
+        data = runtime.cloud.data
+        if data is None:
+            return
+        registry = er.async_get(hass)
+        prefix = f"{runtime.entry_id}_profile_"
+        suffix = "_sleep_in_progress"
+        for reg_entry in list(
+            er.async_entries_for_config_entry(registry, entry.entry_id)
+        ):
+            if not reg_entry.entity_id.startswith("binary_sensor."):
+                continue
+            uid = reg_entry.unique_id
+            if not uid.startswith(prefix) or not uid.endswith(suffix):
+                continue
+            profile_id = uid[len(prefix) : -len(suffix)]
+            profile = data.profile_data.get(profile_id)
+            if profile is not None and "sessions" in profile.groups:
+                continue
+            registry.async_remove(reg_entry.entity_id)
+            hass.states.async_remove(reg_entry.entity_id)
+
     # Add profile entities first so their devices exist before sock devices
     # reference them via via_device.
     _add_new_cloud()
+    _cleanup_stale_cloud_binary()
     entry.async_on_unload(runtime.cloud.async_add_listener(_add_new_cloud))
 
     _add_new_socks()
