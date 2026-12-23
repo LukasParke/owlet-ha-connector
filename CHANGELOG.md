@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.8.1]
+- Slimmed `requirements-dev-legacy.txt` to top-level pins only (Home Assistant and the test plugin pin their own transitive dependencies), avoiding a large lockfile of old dev-only packages.
+
 ## [0.8.0]
 - Options flow is now menu-driven: **General, polling & backfill**, **Native live video, audio & sensors**, **Bridge, stream URL & bridge polling**, then **Save & finish**. Changes are held until Save & finish; URL/upload validation errors stay on the relevant page.
 - Split the 2,300-line integration test module into focused files (`test_lifecycle.py`, `test_camera_clips.py`, `test_cloud_requests.py`, `test_backfill.py`, `test_bridge_native.py`, `test_options_cleanup.py`) with shared helpers in `integration_common.py`.
