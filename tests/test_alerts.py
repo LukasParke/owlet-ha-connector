@@ -177,6 +177,7 @@ async def test_camera_alerts_fire_binary_sensors_and_bus_event(
     assert "EVENT_TYPE_SERVICE_CAMERA_CRYING" in diagnostics["alerts"]["events_event_types"]
     assert diagnostics["alerts"]["events_matched"] == 5
     assert diagnostics["alerts"]["recent_alerts"][0]["alert_type"] == "crying"
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_initial_event_feed_is_baseline_only(
@@ -219,6 +220,7 @@ async def test_initial_event_feed_is_baseline_only(
     assert [event["event_name"] for event in bus_events] == [
         "accounts/acct-key-1/events/evt-new"
     ]
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_event_filter_falls_back_to_core_camera_types(
@@ -263,6 +265,7 @@ async def test_event_filter_falls_back_to_core_camera_types(
     count = len(state["filters"])
     await alerts.async_refresh()
     assert all("CAMERA_CRYING" not in f for f in state["filters"][count:])
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_clip_and_cry_report_alerts_when_event_feed_fails(
@@ -322,6 +325,7 @@ async def test_clip_and_cry_report_alerts_when_event_feed_fails(
     assert diagnostics["alerts"]["events_status"] == "backoff"
     assert diagnostics["alerts"]["events_error"] is not None
     assert diagnostics["alerts"]["report_events_seen"] == 1
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 def test_alert_helpers_map_clip_events_and_dedupe_keys():

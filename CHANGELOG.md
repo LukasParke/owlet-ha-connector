@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.8.2]
+- Alert tests unload their config entries explicitly so transient detection-hold timers are cancelled cleanly (fixes the HA 2025.1 CI teardown check).
+
 ## [0.8.1]
 - Slimmed `requirements-dev-legacy.txt` to top-level pins only (Home Assistant and the test plugin pin their own transitive dependencies), avoiding a large lockfile of old dev-only packages.
 
