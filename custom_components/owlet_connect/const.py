@@ -12,7 +12,7 @@ from dataclasses import dataclass
 DOMAIN = "owlet_connect"
 NAME = "Owlet Connect"
 MANUFACTURER = "Owlet"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 CONFIGURATION_URL = "https://owletcare.com"
 

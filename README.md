@@ -45,7 +45,7 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 | **Statistics backfill** (recorder) | Imports Owlet's hourly room-environment history, 7-day daily aggregates and past nightly sleep reports into Home Assistant long-term statistics, so history graphs are filled in immediately and new hourly points are added on every poll |
 | Camera clips (Owlet clip list + AWS Kinesis Video, with the cloud poll) | Latest recorded clip per camera as the **camera entity fallback** (HLS stream + still image decoded from the MP4), clip sensors (latest clip start/event, 7-day clip count), clip count/event/name/stream attributes, cry events with clip references |
 | **Native live video** (embedded TUTK runtime, default enabled) | **Live H.264 video with AAC audio in the camera entity** (loopback MPEG-TS source for HA stream; audio on by default), live JPEG snapshots, an **audio-only stream** (loopback `/owlet-cam.aac`, authenticated HA URL + media source), runtime status + probe diagnostics, and optional live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal; native Home Assistant device classes/units, Wi-Fi as diagnostic) emitted by the camera during the stream session |
-| **Camera alert events** (polled every 30 s by default) | Owlet camera alerts as Home Assistant **event entities**: `Cry detected`, `Sound detected`, `Motion detected`, `Room comfort alert` (temperature/humidity high/low), fed from Owlet's account event feed and recorded-clips events, plus an `owlet_connect_alert` bus event for automations |
+| **Camera alerts** (polled every 30 s by default) | Owlet camera alerts as Home Assistant **binary sensors**: `Cry detected`, `Sound detected`, `Motion detected`, `Room comfort alert` (temperature/humidity high/low) — `off`/`on` with auto-clear, fed from Owlet's account event feed, recorded-clip events and cry-report events, plus an `owlet_connect_alert` bus event for automations |
 | Optional Owlet-To-Rtsp bridge (default 10 s live-sensor poll) | Live RTSP stream + bridge live JPEG snapshots + live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal) — alternative/fallback when not using the embedded runtime |
 | Ayla cloud (live, default every 30 s) | Oxygen saturation, heart rate, 10-minute oxygen average, skin temperature (°C), perfusion index, sleep state (enum), body position, sock battery, battery time remaining, last reading time, base-station state, charging/connection status, Bluetooth RSSI, alarm thresholds/masks; binary sensors for connectivity, awake, base-station power and the sock's alarm bit field; a **Base station** on/off switch |
 
@@ -535,55 +535,70 @@ Camera attributes also include `audio_status` (when native audio is enabled),
 `native_stream_*`, `stream_mode`, clip metadata and `audio_stream_url` (a
 24-hour signed URL for the audio-only stream when the runtime is ready).
 
-### Camera alert events (`event.owlet_<name>_…`)
+### Camera alerts (`binary_sensor.owlet_<name>_…`)
 
-For every profile with a camera, four Home Assistant **event entities** turn
-Owlet's camera alerts into native triggers for automations and notifications:
+For every profile with a camera, four **binary sensors** turn Owlet's camera
+alerts into clear `off`/`on` detections for dashboards, automations and
+notifications (no `unknown` state):
 
-| Entity | `event_type` values | Owlet alert |
+| Entity | Alert types (`alert_type` attribute) | Owlet alert |
 |---|---|---|
 | `Cry detected` | `crying` | Cry detection notification |
 | `Sound detected` | `sound` | Sound detection notification |
 | `Motion detected` | `motion` | Motion detection notification |
 | `Room comfort alert` | `temperature_high`, `temperature_low`, `humidity_high`, `humidity_low` | Room comfort / Sleep Assist notifications |
 
-Each new alert fires a state change on its event entity and a bus event named
-`owlet_connect_alert` with `entry_id`, `profile_id`, `alert_type` and the
-event's attributes (`owlet_event_type`, `event_name`, `started_at`, `ended_at`,
-`clip_stream`, `notes`, `temperature`, `temperature_unit`, `source`). Example
-automation:
+The sensors are `off` normally and switch to `on` when a new alert arrives,
+auto-clearing after a short hold (90 s for cry, 60 s for sound/motion, 5 min
+for room comfort; a new alert extends the hold). Each new alert also fires an
+`owlet_connect_alert` bus event with `entry_id`, `profile_id`, `alert_type` and
+the event attributes (`owlet_event_type`, `event_name`, `started_at`,
+`ended_at`, `clip_stream`, `notes`, `temperature`, `temperature_unit`,
+`source`, `last_detected_at`). Example automation:
 
 ```yaml
 alias: Owlet camera alerts
 trigger:
   - platform: state
     entity_id:
-      - event.owlet_emma_cry_detected
-      - event.owlet_emma_sound_detected
-      - event.owlet_emma_motion_detected
-      - event.owlet_emma_room_comfort_alert
+      - binary_sensor.owlet_emma_cry_detected
+      - binary_sensor.owlet_emma_sound_detected
+      - binary_sensor.owlet_emma_motion_detected
+      - binary_sensor.owlet_emma_room_comfort_alert
+    to: "on"
 action:
   - action: notify.mobile_app_phone
     data:
-      title: "{{ state_attr(trigger.entity_id, 'event_type') | replace('_', ' ') | title }}"
+      title: "{{ state_attr(trigger.entity_id, 'alert_type') | replace('_', ' ') | title }}"
       message: "{{ state_attr(trigger.entity_id, 'notes') or 'Owlet camera alert' }}"
 ```
 
-Alerts are discovered by polling Owlet's account events feed
-(`GET v2/accounts/{accountId}/events`, filtered to the camera alert event
-types) every `alert_interval` seconds (default 30 s) and merged with the
-recorded-clips events (`cry`/`sound`/`motion`) already fetched by the cloud
-coordinator. Events already present when Home Assistant starts are recorded as
-seen without firing, and duplicates between the event feed and clip list are
-deduplicated by event name/start time. Only profiles that have a camera get
-alert entities.
+Alert sources, merged and deduplicated by event name/start time:
+
+* Owlet's account events feed (`GET v2/accounts/{accountId}/events`) polled
+  every `alert_interval` seconds (default 30 s). The request starts with a
+  filter containing all camera alert event types and falls back automatically
+  to progressively simpler filters (`core` sound/motion types, `time`-only,
+  then unfiltered) if the API rejects newer event types; the first working mode
+  is remembered. Events can be account-level (no profile field) on
+  single-camera accounts and are matched through the service when needed.
+* Recorded-clip events (`cry`/`sound`/`motion`) already fetched by the cloud
+  coordinator.
+* Cry-report events (Cry Detection) from `insights.cryReport`, when the report
+  contains events.
+
+Events already present when Home Assistant starts are recorded as seen without
+firing (no notification flood on restart). Only profiles that have a camera
+get alert sensors.
 
 > Owlet's own push notifications are delivered through Firebase Cloud
 > Messaging, which Home Assistant cannot receive directly; cloud polling adds
-> up to `alert_interval` seconds of latency and requires the same camera
-> notifications/clips to be enabled in the Owlet app so the events exist in the
-> account feed. Diagnostics (`alerts.events_status`, `events_error`,
-> `events_count`, `recent_alerts`) show what the feed returned.
+> up to `alert_interval` seconds of latency and the events must exist in the
+> account feed/clips/cry report. Diagnostics (`alerts.events_status`,
+> `events_filter_mode`, `events_error`, `events_count`, `events_event_types`,
+> `events_matched`, `report_events_seen`, `recent_alerts`) show exactly what
+> each source returned. Legacy v0.6.0 `event.*` alert entities are removed
+> automatically on upgrade.
 
 ### Cloud sensors (per profile, `sensor.owlet_<name>_…`)
 
@@ -873,7 +888,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 145 tests
+pytest                                 # 146 tests
 ```
 
 Layout:

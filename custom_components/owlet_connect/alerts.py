@@ -82,9 +82,20 @@ CLIP_EVENT_KINDS: dict[str, str] = {
     "motion": "motion",
 }
 
-_BASELINE_LOOKBACK = timedelta(minutes=10)
-_OVERLAP = timedelta(seconds=60)
-_MAX_SEEN = 2000
+_BASELINE_LOOKBACK = timedelta(minutes=30)
+_OVERLAP = timedelta(minutes=10)
+_ACCEPT_SLACK = timedelta(minutes=10)
+_MAX_SEEN = 3000
+
+# Filter strategies for GET /events, from most specific to least. Some
+# accounts reject unknown event-type names in the filter (newer camera alert
+# types are not part of the older ApiEvent enum), so retry simpler filters
+# and remember the first one that works.
+_FILTER_MODES: tuple[str, ...] = ("full", "core", "time", "none")
+_CORE_CAMERA_TYPES: tuple[str, ...] = (
+    "EVENT_TYPE_SERVICE_CAMERA_SOUND",
+    "EVENT_TYPE_SERVICE_CAMERA_MOTION",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +176,9 @@ def _parse_event_time(*values: Any) -> datetime | None:
 
 
 def _alert_from_cloud_event(
-    raw: dict[str, Any], camera_profiles: set[str]
+    raw: dict[str, Any],
+    camera_profiles: set[str],
+    service_profiles: dict[str, str] | None = None,
 ) -> AlertEvent | None:
     raw_type = to_text(raw.get("eventType"))
     if raw_type is None:
@@ -174,6 +187,14 @@ def _alert_from_cloud_event(
     if kind is None:
         return None
     profile_id = _profile_id_from_ref(raw.get("profile"))
+    if profile_id is None:
+        service_ref = to_text(raw.get("service"))
+        if service_ref and service_profiles:
+            profile_id = service_profiles.get(service_ref.rstrip("/"))
+        if profile_id is None and len(camera_profiles) == 1:
+            # Camera events can be account-level without a profile reference
+            # on single-camera accounts.
+            profile_id = next(iter(camera_profiles))
     if profile_id is None or profile_id not in camera_profiles:
         return None
     started = _parse_event_time(raw.get("startTime"), raw.get("eventTime"))
@@ -190,6 +211,35 @@ def _alert_from_cloud_event(
         temperature_unit=to_text(raw.get("temperatureUnit")),
         source="events",
     )
+
+
+def _alert_from_cry_report(
+    profile_id: str, metrics: dict[str, Any]
+) -> list[AlertEvent]:
+    """Turn cry-report events (Cry Detection) into crying alerts."""
+    raw_events = metrics.get("cry_events")
+    if not isinstance(raw_events, list):
+        return []
+    alerts: list[AlertEvent] = []
+    for item in raw_events:
+        if not isinstance(item, dict):
+            continue
+        started = parse_dt(item.get("start"))
+        ended = parse_dt(item.get("end"))
+        if started is None and ended is None:
+            continue
+        alerts.append(
+            AlertEvent(
+                kind="crying",
+                profile_id=profile_id,
+                started_at=started or ended,
+                ended_at=ended,
+                event_type="EVENT_TYPE_SERVICE_CAMERA_CRYING",
+                clip_stream=None,
+                source="cry_report",
+            )
+        )
+    return alerts
 
 
 def _alert_from_clip(profile_id: str, clip: ClipInfo) -> AlertEvent | None:
@@ -243,12 +293,16 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
         self._seen: set[str] = set()
         self._seen_order: deque[str] = deque()
         self._events_skip_until: datetime | None = None
-        self._unfiltered_until: datetime | None = None
+        self._filter_mode = "full"
         self.recent_alerts: deque[dict[str, Any]] = deque(maxlen=15)
         self.debug: dict[str, Any] = {
             "events_status": "not_polled",
             "events_error": None,
             "events_count": 0,
+            "events_filter_mode": self._filter_mode,
+            "events_event_types": [],
+            "events_matched": 0,
+            "report_events_seen": 0,
             "last_poll_at": None,
             "last_success_at": None,
         }
@@ -308,12 +362,24 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             },
         )
 
-    def _build_filter(self, window_start: datetime) -> str:
-        event_types = " OR ".join(
-            f"eventType={event_type}" for event_type in CAMERA_ALERT_FILTER_TYPES
-        )
+    def _build_filter(self, mode: str, window_start: datetime) -> str | None:
         since = window_start.astimezone(timezone.utc).isoformat(timespec="seconds")
-        return f"({event_types}) AND (startTime >= {since})"
+        time_clause = f"(startTime >= {since})"
+        if mode == "none":
+            return None
+        if mode == "time":
+            return time_clause
+        event_types = (
+            _CORE_CAMERA_TYPES
+            if mode == "core"
+            else CAMERA_ALERT_FILTER_TYPES
+        )
+        if not event_types:
+            return time_clause
+        type_clause = " OR ".join(
+            f"eventType={event_type}" for event_type in event_types
+        )
+        return f"({type_clause}) AND {time_clause}"
 
     async def _async_fetch_events(
         self, window_start: datetime, now: datetime
@@ -322,46 +388,60 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             self.debug["events_status"] = "backoff"
             self.debug["events_count"] = 0
             return []
-        use_filter = self._unfiltered_until is None or now >= self._unfiltered_until
-        if use_filter:
+        modes = list(_FILTER_MODES)
+        start_index = (
+            modes.index(self._filter_mode) if self._filter_mode in modes else 0
+        )
+        last_error: str | None = None
+        for mode in modes[start_index:]:
+            filter_value = self._build_filter(mode, window_start)
             try:
                 events = await self.client.async_get_events(
-                    filter=self._build_filter(window_start), total_size=100
+                    filter=filter_value, total_size=100
                 )
             except OwletAuthError:
                 raise
             except OwletApiError as err:
-                self.debug["events_error"] = str(err)
+                last_error = str(err)
                 _LOGGER.debug(
-                    "Owlet event filter was rejected (%s); trying unfiltered feed",
+                    "Owlet events filter mode %s failed (%s); trying simpler mode",
+                    mode,
                     err,
                 )
-                self._unfiltered_until = now + timedelta(minutes=15)
-                use_filter = False
-            else:
-                self.debug["events_status"] = "ok"
-                self.debug["events_error"] = None
-                self.debug["events_count"] = len(events)
-                self.debug["last_success_at"] = now.isoformat()
-                return events
-        try:
-            events = await self.client.async_get_events(filter=None, total_size=100)
-        except OwletAuthError:
-            raise
-        except OwletApiError as err:
-            self.debug["events_error"] = str(err)
-            self.debug["events_status"] = "error"
-            self.debug["events_count"] = 0
-            self._events_skip_until = now + timedelta(minutes=5)
-            return []
-        self.debug["events_status"] = "unfiltered" if not use_filter else "ok"
-        if not use_filter:
-            self.debug["events_error"] = self.debug.get("events_error")
-        else:
-            self.debug["events_error"] = None
-        self.debug["events_count"] = len(events)
-        self.debug["last_success_at"] = now.isoformat()
-        return events
+                continue
+            self._filter_mode = mode
+            self.debug["events_filter_mode"] = mode
+            self.debug["events_status"] = "ok" if mode != "none" else "unfiltered"
+            self.debug["events_error"] = last_error
+            self.debug["events_count"] = len(events)
+            self.debug["last_success_at"] = now.isoformat()
+            return events
+        self.debug["events_filter_mode"] = self._filter_mode
+        self.debug["events_error"] = last_error
+        self.debug["events_status"] = "error"
+        self.debug["events_count"] = 0
+        self._events_skip_until = now + timedelta(minutes=5)
+        return []
+
+    def _service_profiles(self) -> dict[str, str]:
+        """Map camera service resource names to profile ids."""
+        data = self.cloud.data
+        if data is None:
+            return {}
+        cameras = {pid for pid, profile in data.profile_data.items() if profile.has_camera}
+        mapping: dict[str, str] = {}
+        for service in data.services:
+            if not isinstance(service, dict):
+                continue
+            name = to_text(service.get("name"))
+            if not name:
+                continue
+            for ref in service.get("profiles") or ():
+                profile_id = _profile_id_from_ref(ref)
+                if profile_id in cameras:
+                    mapping[name.rstrip("/")] = profile_id
+                    break
+        return mapping
 
     async def _async_update_data(self) -> dict[str, list[AlertEvent]]:
         now = dt_util.utcnow()
@@ -378,6 +458,7 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             window_start = self._last_poll - _OVERLAP
         new_alerts: dict[str, list[AlertEvent]] = {}
         profile_ids = set(camera_profiles)
+        service_profiles = self._service_profiles()
 
         try:
             raw_events = await self._async_fetch_events(window_start, now)
@@ -385,24 +466,38 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             raise ConfigEntryAuthFailed(str(err)) from err
         self._last_poll = now
 
+        raw_types: list[str] = []
+        matched = 0
+        accept_after = window_start - _ACCEPT_SLACK
         for raw in raw_events:
             if not isinstance(raw, dict):
                 continue
-            alert = _alert_from_cloud_event(raw, profile_ids)
+            raw_type = to_text(raw.get("eventType"))
+            if raw_type and raw_type not in raw_types and len(raw_types) < 25:
+                raw_types.append(raw_type)
+            alert = _alert_from_cloud_event(raw, profile_ids, service_profiles)
             if alert is None:
                 continue
-            if alert.started_at is not None and alert.started_at < window_start:
-                # Unfiltered fallback can include older events; only events in
-                # this poll's window are new.
+            if alert.started_at is not None and alert.started_at < accept_after:
+                # Unfiltered/simple filters can include older events; only
+                # events in this poll's window are eligible.
                 continue
+            matched += 1
             self._ingest(alert, baseline=baseline, new_alerts=new_alerts)
+        self.debug["events_event_types"] = raw_types
+        self.debug["events_matched"] = matched
 
+        report_seen = 0
         for profile_id, profile in camera_profiles.items():
+            for alert in _alert_from_cry_report(profile_id, profile.metrics):
+                report_seen += 1
+                self._ingest(alert, baseline=baseline, new_alerts=new_alerts)
             for clip in getattr(profile, "clips", None) or ():
                 alert = _alert_from_clip(profile_id, clip)
                 if alert is None:
                     continue
                 self._ingest(alert, baseline=baseline, new_alerts=new_alerts)
+        self.debug["report_events_seen"] = report_seen
 
         return new_alerts
 

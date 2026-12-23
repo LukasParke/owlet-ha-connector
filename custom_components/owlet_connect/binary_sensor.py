@@ -4,11 +4,13 @@
 * Base station power state (``bso`` in REAL_TIME_VITALS)
 * Sock alarms decoded from the ``alrt`` bit mask (CURRENT_ALERTS_MASK)
 * "Sleep in progress" per profile (latest sleep session)
+* Camera alert detections (cry, sound, motion, room comfort) per camera profile
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
@@ -17,11 +19,14 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
+from .alerts import AlertEvent, OwletAlertsCoordinator
 from .coordinator import (
     OwletAylaCoordinator,
     OwletCloudCoordinator,
@@ -99,6 +104,173 @@ LIVE_BINARY_SPECS: tuple[LiveBinarySpec, ...] = (
         enabled=False, diagnostic=True,
     ),
 )
+
+
+@dataclass(frozen=True)
+class AlertBinarySpec:
+    key: str
+    name: str
+    event_types: tuple[str, ...]
+    device_class: BinarySensorDeviceClass | None
+    icon: str
+    hold_seconds: int = 60
+
+
+ALERT_BINARY_SPECS: tuple[AlertBinarySpec, ...] = (
+    AlertBinarySpec(
+        "cry",
+        "Cry detected",
+        ("crying",),
+        BinarySensorDeviceClass.SOUND,
+        "mdi:account-voice",
+        hold_seconds=90,
+    ),
+    AlertBinarySpec(
+        "sound",
+        "Sound detected",
+        ("sound",),
+        BinarySensorDeviceClass.SOUND,
+        "mdi:volume-high",
+        hold_seconds=60,
+    ),
+    AlertBinarySpec(
+        "motion",
+        "Motion detected",
+        ("motion",),
+        BinarySensorDeviceClass.MOTION,
+        "mdi:motion-sensor",
+        hold_seconds=60,
+    ),
+    AlertBinarySpec(
+        "room_comfort",
+        "Room comfort alert",
+        ("temperature_high", "temperature_low", "humidity_high", "humidity_low"),
+        BinarySensorDeviceClass.PROBLEM,
+        "mdi:thermometer-alert",
+        hold_seconds=300,
+    ),
+)
+
+
+class OwletAlertBinarySensor(
+    CoordinatorEntity[OwletAlertsCoordinator], BinarySensorEntity
+):
+    """Transient detection state for one Owlet camera alert category."""
+
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        runtime: OwletRuntimeData,
+        profile_id: str,
+        spec: AlertBinarySpec,
+    ) -> None:
+        assert runtime.alerts is not None
+        CoordinatorEntity.__init__(self, runtime.alerts)
+        self._runtime = runtime
+        self._profile_id = profile_id
+        self._spec = spec
+        self._attr_name = spec.name
+        self._attr_device_class = spec.device_class
+        self._attr_icon = spec.icon
+        self._attr_unique_id = (
+            f"{runtime.entry_id}_profile_{profile_id}_alert_{spec.key}"
+        )
+        self._active_until: datetime | None = None
+        self._last_alert: AlertEvent | None = None
+        self._unsub_expire: CALLBACK_TYPE | None = None
+
+    @property
+    def device_info(self):
+        return profile_device_info(self._runtime, self._profile_id)
+
+    @property
+    def _profile(self):
+        data = self._runtime.cloud.data
+        if data is None:
+            return None
+        return data.profile_data.get(self._profile_id)
+
+    @property
+    def available(self) -> bool:
+        profile = self._profile
+        return bool(
+            super().available
+            and profile is not None
+            and profile.has_camera
+        )
+
+    @property
+    def is_on(self) -> bool:
+        return bool(
+            self._active_until is not None
+            and dt_util.utcnow() < self._active_until
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {"alert_types": list(self._spec.event_types)}
+        alert = self._last_alert
+        if alert is not None:
+            event_attrs = alert.attributes()
+            started = event_attrs.get("started_at")
+            attrs.update(event_attrs)
+            attrs["alert_type"] = alert.kind
+            attrs["last_detected_at"] = started or dt_util.utcnow().isoformat()
+        if self._active_until is not None and self.is_on:
+            attrs["active_until"] = self._active_until.isoformat()
+        return attrs
+
+    def _activate(self, alert: AlertEvent) -> None:
+        now = dt_util.utcnow()
+        until = now + timedelta(seconds=self._spec.hold_seconds)
+        if alert.ended_at is not None:
+            end_hold = alert.ended_at + timedelta(seconds=30)
+            if end_hold > until:
+                until = end_hold
+        if self._active_until is None or until > self._active_until:
+            self._active_until = until
+        self._last_alert = alert
+        self._schedule_expiry()
+
+    def _schedule_expiry(self) -> None:
+        if self._unsub_expire is not None:
+            self._unsub_expire()
+            self._unsub_expire = None
+        if self._active_until is None or self.hass is None:
+            return
+        delay = max(
+            0.0, (self._active_until - dt_util.utcnow()).total_seconds()
+        )
+
+        @callback
+        def _expired(_now: datetime) -> None:
+            self._unsub_expire = None
+            if self._active_until is not None:
+                self._active_until = None
+                self.async_write_ha_state()
+
+        self._unsub_expire = async_call_later(self.hass, delay, _expired)
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        data = self.coordinator.data or {}
+        triggered = False
+        for alert in data.get(self._profile_id, ()):
+            if alert.kind not in self._spec.event_types:
+                continue
+            self._activate(alert)
+            triggered = True
+        if triggered:
+            self.async_write_ha_state()
+        else:
+            super()._handle_coordinator_update()
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub_expire is not None:
+            self._unsub_expire()
+            self._unsub_expire = None
+        await super().async_will_remove_from_hass()
 
 
 class OwletSockBinarySensor(
@@ -231,6 +403,46 @@ async def async_setup_entry(
         if new_entities:
             async_add_entities(new_entities)
 
+    known_alert_keys: set[str] = set()
+
+    def _add_new_alerts() -> None:
+        if runtime.alerts is None:
+            return
+        data = runtime.cloud.data
+        if data is None:
+            return
+        new_entities: list[BinarySensorEntity] = []
+        for profile_id, profile in data.profile_data.items():
+            if not profile.has_camera:
+                continue
+            for spec in ALERT_BINARY_SPECS:
+                unique_id = (
+                    f"{runtime.entry_id}_profile_{profile_id}_alert_{spec.key}"
+                )
+                if unique_id in known_alert_keys:
+                    continue
+                known_alert_keys.add(unique_id)
+                new_entities.append(
+                    OwletAlertBinarySensor(runtime, profile_id, spec)
+                )
+        if new_entities:
+            async_add_entities(new_entities)
+
+    def _cleanup_legacy_alert_events() -> None:
+        """Remove v0.6.0 event-domain alert entities (now binary sensors)."""
+        registry = er.async_get(hass)
+        prefix = f"{runtime.entry_id}_profile_"
+        for reg_entry in list(
+            er.async_entries_for_config_entry(registry, entry.entry_id)
+        ):
+            if not reg_entry.entity_id.startswith("event."):
+                continue
+            uid = reg_entry.unique_id
+            if not uid.startswith(prefix) or "_alert_" not in uid:
+                continue
+            registry.async_remove(reg_entry.entity_id)
+            hass.states.async_remove(reg_entry.entity_id)
+
     known_dsns: set[str] = set()
 
     def _add_new_socks() -> None:
@@ -274,6 +486,11 @@ async def async_setup_entry(
     _add_new_cloud()
     _cleanup_stale_cloud_binary()
     entry.async_on_unload(runtime.cloud.async_add_listener(_add_new_cloud))
+
+    _add_new_alerts()
+    _cleanup_legacy_alert_events()
+    if runtime.alerts is not None:
+        entry.async_on_unload(runtime.alerts.async_add_listener(_add_new_alerts))
 
     _add_new_socks()
     if runtime.ayla is not None:

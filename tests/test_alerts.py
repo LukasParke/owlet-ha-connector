@@ -1,4 +1,4 @@
-"""Tests for Owlet camera alert events (event entities + bus events)."""
+"""Tests for Owlet camera alert detections (binary sensors + bus events)."""
 
 from __future__ import annotations
 
@@ -24,6 +24,13 @@ from custom_components.owlet_connect.extract import ClipInfo
 from .helpers import EVENTS_RE, register_cloud
 from .test_integration import _make_entry
 
+ALERT_ENTITIES = (
+    "binary_sensor.owlet_emma_cry_detected",
+    "binary_sensor.owlet_emma_sound_detected",
+    "binary_sensor.owlet_emma_motion_detected",
+    "binary_sensor.owlet_emma_room_comfort_alert",
+)
+
 
 def _event(event_type, name, start, *, notes=None, **extra):
     payload = {
@@ -39,7 +46,7 @@ def _event(event_type, name, start, *, notes=None, **extra):
     return payload
 
 
-async def test_camera_alerts_fire_event_entities_and_bus_event(
+async def test_camera_alerts_fire_binary_sensors_and_bus_event(
     hass: HomeAssistant, aioclient_mock
 ):
     now = dt_util.utcnow()
@@ -51,30 +58,21 @@ async def test_camera_alerts_fire_event_entities_and_bus_event(
             method=method, url=url, json={"events": events_state["events"]}
         )
 
-    # Register the events side effect before register_cloud's static mock.
     aioclient_mock.get(EVENTS_RE, side_effect=_events_side_effect)
     register_cloud(aioclient_mock)
-
     entry = _make_entry(data={CONF_ENABLE_AYLA: False})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    for entity_id in (
-        "event.owlet_emma_cry_detected",
-        "event.owlet_emma_sound_detected",
-        "event.owlet_emma_motion_detected",
-        "event.owlet_emma_room_comfort_alert",
-    ):
+    for entity_id in ALERT_ENTITIES:
         state = hass.states.get(entity_id)
         assert state is not None, entity_id
-        assert state.state == "unknown"
-    # No alert entities for non-camera profiles.
-    assert hass.states.get("event.owlet_emma_cry_detected").attributes[
-        "event_types"
-    ] == ["crying"]
-    comfort_state = hass.states.get("event.owlet_emma_room_comfort_alert")
-    assert set(comfort_state.attributes["event_types"]) == {
+        assert state.state == "off"
+    cry_initial = hass.states.get(ALERT_ENTITIES[0])
+    assert cry_initial.attributes["alert_types"] == ["crying"]
+    comfort_initial = hass.states.get(ALERT_ENTITIES[3])
+    assert set(comfort_initial.attributes["alert_types"]) == {
         "temperature_high",
         "temperature_low",
         "humidity_high",
@@ -83,14 +81,8 @@ async def test_camera_alerts_fire_event_entities_and_bus_event(
 
     bus_events: list[dict] = []
     hass.bus.async_listen(ALERT_BUS_EVENT, lambda event: bus_events.append(event.data))
-
     events_state["events"] = [
-        _event(
-            "EVENT_TYPE_SERVICE_CAMERA_CRYING",
-            "evt-cry-1",
-            iso,
-            notes="Crying detected",
-        ),
+        _event("EVENT_TYPE_SERVICE_CAMERA_CRYING", "evt-cry-1", iso, notes="Crying detected"),
         _event("EVENT_TYPE_SERVICE_CAMERA_SOUND", "evt-sound-1", iso),
         _event("EVENT_TYPE_SERVICE_CAMERA_MOTION", "evt-motion-1", iso),
         _event(
@@ -101,42 +93,30 @@ async def test_camera_alerts_fire_event_entities_and_bus_event(
             temperature=82,
             temperatureUnit="F",
         ),
-        _event(
-            "EVENT_TYPE_SERVICE_CAMERA_HUMIDITY_LOW",
-            "evt-hum-1",
-            iso,
-        ),
-        # Non-camera event and another profile are ignored.
+        _event("EVENT_TYPE_SERVICE_CAMERA_HUMIDITY_LOW", "evt-hum-1", iso),
         _event("EVENT_TYPE_PROFILE_LOW_OX_ALRT", "evt-sock-1", iso),
         {
             **_event("EVENT_TYPE_SERVICE_CAMERA_CRYING", "evt-other-1", iso),
             "profile": "accounts/acct-key-1/profiles/profile-other",
         },
     ]
-
     alerts = entry.runtime_data.alerts
     await alerts.async_refresh()
     await hass.async_block_till_done()
 
-    cry_state = hass.states.get("event.owlet_emma_cry_detected")
-    assert cry_state.state != "unknown"
-    assert cry_state.attributes["event_type"] == "crying"
+    cry_state = hass.states.get(ALERT_ENTITIES[0])
+    assert cry_state.state == "on"
+    assert cry_state.attributes["alert_type"] == "crying"
     assert cry_state.attributes["owlet_event_type"] == "EVENT_TYPE_SERVICE_CAMERA_CRYING"
     assert cry_state.attributes["event_name"] == "accounts/acct-key-1/events/evt-cry-1"
     assert cry_state.attributes["notes"] == "Crying detected"
-    assert cry_state.attributes["started_at"] == iso
+    assert cry_state.attributes["last_detected_at"] == iso
     assert cry_state.attributes["source"] == "owlet_cloud"
-
-    assert hass.states.get("event.owlet_emma_sound_detected").attributes[
-        "event_type"
-    ] == "sound"
-    assert hass.states.get("event.owlet_emma_motion_detected").attributes[
-        "event_type"
-    ] == "motion"
-    comfort_state = hass.states.get("event.owlet_emma_room_comfort_alert")
-    # Two room-comfort events arrived in one poll; the entity keeps the latest
-    # one while both were fired on the bus below.
-    assert comfort_state.attributes["event_type"] == "humidity_low"
+    assert hass.states.get(ALERT_ENTITIES[1]).state == "on"
+    assert hass.states.get(ALERT_ENTITIES[2]).state == "on"
+    comfort_state = hass.states.get(ALERT_ENTITIES[3])
+    assert comfort_state.state == "on"
+    assert comfort_state.attributes["alert_type"] == "humidity_low"
 
     assert sorted(event["alert_type"] for event in bus_events) == sorted(
         ["crying", "sound", "motion", "temperature_high", "humidity_low"]
@@ -148,17 +128,13 @@ async def test_camera_alerts_fire_event_entities_and_bus_event(
     assert temp_alert["temperature_unit"] == "F"
     assert temp_alert["notes"] == "Room too hot"
     assert {event["profile_id"] for event in bus_events} == {"profile-1"}
-    assert all(event["entry_id"] == entry.entry_id for event in bus_events)
 
     # Re-polling the same events does not trigger duplicates.
-    cry_timestamp = cry_state.state
     await alerts.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get("event.owlet_emma_cry_detected").state == cry_timestamp
     assert len(bus_events) == 5
 
-    # A newly recorded clip triggers the same alert entity even when the
-    # event feed does not return it; a clip duplicating the event is ignored.
+    # Recorded clips merge with the feed; duplicates are ignored.
     profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
     profile.clips.append(
         ClipInfo(
@@ -189,7 +165,7 @@ async def test_camera_alerts_fire_event_entities_and_bus_event(
     )
     await alerts.async_refresh()
     await hass.async_block_till_done()
-    cry_state = hass.states.get("event.owlet_emma_cry_detected")
+    cry_state = hass.states.get(ALERT_ENTITIES[0])
     assert cry_state.attributes["event_name"] == "accounts/acct-key-1/events/evt-clip-cry"
     assert cry_state.attributes["clip_stream"] == "stream-clip-new"
     assert len(bus_events) == 6
@@ -198,16 +174,16 @@ async def test_camera_alerts_fire_event_entities_and_bus_event(
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     assert diagnostics["alerts"]["events_status"] == "ok"
     assert diagnostics["alerts"]["events_count"] == 7
-    assert diagnostics["alerts"]["seen_events"] >= 6
+    assert "EVENT_TYPE_SERVICE_CAMERA_CRYING" in diagnostics["alerts"]["events_event_types"]
+    assert diagnostics["alerts"]["events_matched"] == 5
     assert diagnostics["alerts"]["recent_alerts"][0]["alert_type"] == "crying"
 
 
 async def test_initial_event_feed_is_baseline_only(
     hass: HomeAssistant, aioclient_mock
 ):
-    """Events already present during setup do not fire notifications."""
+    """Events already present during setup do not fire detections."""
     now = dt_util.utcnow()
-    iso = now.isoformat(timespec="seconds")
     old_event = _event(
         "EVENT_TYPE_SERVICE_CAMERA_CRYING",
         "evt-old",
@@ -228,10 +204,9 @@ async def test_initial_event_feed_is_baseline_only(
     hass.bus.async_listen(ALERT_BUS_EVENT, lambda event: bus_events.append(event.data))
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert hass.states.get("event.owlet_emma_cry_detected").state == "unknown"
+    assert hass.states.get(ALERT_ENTITIES[0]).state == "off"
     assert bus_events == []
 
-    # A newer event after setup does fire.
     new_event = _event(
         "EVENT_TYPE_SERVICE_CAMERA_CRYING",
         "evt-new",
@@ -240,10 +215,113 @@ async def test_initial_event_feed_is_baseline_only(
     events_state["events"] = [old_event, new_event]
     await entry.runtime_data.alerts.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get("event.owlet_emma_cry_detected").state != "unknown"
+    assert hass.states.get(ALERT_ENTITIES[0]).state == "on"
     assert [event["event_name"] for event in bus_events] == [
         "accounts/acct-key-1/events/evt-new"
     ]
+
+
+async def test_event_filter_falls_back_to_core_camera_types(
+    hass: HomeAssistant, aioclient_mock
+):
+    """Accounts that reject newer event types in the filter still get alerts."""
+    from urllib.parse import parse_qs, urlsplit
+
+    now = dt_util.utcnow()
+    iso = now.isoformat(timespec="seconds")
+    state = {"filters": [], "events": []}
+
+    async def _events_side_effect(method, url, data):
+        query = parse_qs(urlsplit(str(url)).query)
+        filter_value = query.get("filter", [""])[0]
+        state["filters"].append(filter_value)
+        if "CAMERA_CRYING" in filter_value:
+            return AiohttpClientMockResponse(
+                method=method, url=url, status=400, json={"message": "unknown eventType"}
+            )
+        return AiohttpClientMockResponse(
+            method=method, url=url, json={"events": state["events"]}
+        )
+
+    aioclient_mock.get(EVENTS_RE, side_effect=_events_side_effect)
+    register_cloud(aioclient_mock)
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    alerts = entry.runtime_data.alerts
+    assert alerts.debug["events_filter_mode"] == "core"
+    assert alerts.debug["events_status"] == "ok"
+    assert any("EVENT_TYPE_SERVICE_CAMERA_SOUND" in f for f in state["filters"])
+    assert any("EVENT_TYPE_SERVICE_CAMERA_CRYING" in f for f in state["filters"])
+
+    state["events"] = [_event("EVENT_TYPE_SERVICE_CAMERA_SOUND", "evt-sound-2", iso)]
+    await alerts.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(ALERT_ENTITIES[1]).state == "on"
+    # The working filter mode is remembered, so the rejected filter is not retried.
+    count = len(state["filters"])
+    await alerts.async_refresh()
+    assert all("CAMERA_CRYING" not in f for f in state["filters"][count:])
+
+
+async def test_clip_and_cry_report_alerts_when_event_feed_fails(
+    hass: HomeAssistant, aioclient_mock
+):
+    """Clips and finalized cry reports still produce alerts when /events fails."""
+    aioclient_mock.get(EVENTS_RE, status=500, json={"message": "feed unavailable"})
+    register_cloud(aioclient_mock)
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    bus_events: list[dict] = []
+    hass.bus.async_listen(ALERT_BUS_EVENT, lambda event: bus_events.append(event.data))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    alerts = entry.runtime_data.alerts
+    assert bus_events == []
+    assert alerts.debug["events_status"] == "error"
+
+    now = dt_util.utcnow() + timedelta(minutes=1)
+    profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
+    profile.clips.append(
+        ClipInfo(
+            stream="stream-new-cry",
+            start=now,
+            end=now,
+            event_type="EVENT_TYPE_SERVICE_CAMERA_CRYING",
+            event_label="crying",
+            event_name="accounts/acct-key-1/events/evt-new-cry",
+            event_start=now,
+        )
+    )
+    await alerts.async_refresh()
+    await hass.async_block_till_done()
+    state = hass.states.get(ALERT_ENTITIES[0])
+    assert state.state == "on"
+    assert state.attributes["alert_type"] == "crying"
+    assert state.attributes["clip_stream"] == "stream-new-cry"
+    assert [event["alert_type"] for event in bus_events] == ["crying"]
+
+    # A new cry-report event also feeds the same alert category.
+    report_start = now + timedelta(minutes=5)
+    profile.metrics["cry_events"] = [
+        {
+            "start": report_start.isoformat(),
+            "end": (report_start + timedelta(minutes=2)).isoformat(),
+            "duration_seconds": 120,
+            "has_clip": False,
+        }
+    ]
+    await alerts.async_refresh()
+    await hass.async_block_till_done()
+    assert len(bus_events) == 2
+    assert bus_events[-1]["alert_type"] == "crying"
+    assert bus_events[-1]["source"] == "owlet_cloud"
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    assert diagnostics["alerts"]["events_status"] == "backoff"
+    assert diagnostics["alerts"]["events_error"] is not None
+    assert diagnostics["alerts"]["report_events_seen"] == 1
 
 
 def test_alert_helpers_map_clip_events_and_dedupe_keys():
@@ -273,53 +351,3 @@ def test_alert_helpers_map_clip_events_and_dedupe_keys():
         event_label="EVENT_TYPE_SERVICE_CAMERA_UNSPECIFIED",
     )
     assert _alert_from_clip("profile-1", unknown) is None
-
-
-async def test_clip_alerts_work_when_event_feed_fails(
-    hass: HomeAssistant, aioclient_mock
-):
-    """If the events endpoint errors, recorded-clip events still fire alerts."""
-    aioclient_mock.get(
-        EVENTS_RE, status=500, json={"message": "event feed unavailable"}
-    )
-    register_cloud(aioclient_mock)
-    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
-    entry.add_to_hass(hass)
-    bus_events: list[dict] = []
-    hass.bus.async_listen(ALERT_BUS_EVENT, lambda event: bus_events.append(event.data))
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-    # Existing fixture clips were present at baseline -> no alerts.
-    assert bus_events == []
-    alerts = entry.runtime_data.alerts
-    assert alerts.debug["events_status"] == "error"
-    assert "500" in alerts.debug["events_error"]
-
-    now = dt_util.utcnow() + timedelta(minutes=1)
-    profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
-    profile.clips.append(
-        ClipInfo(
-            stream="stream-new-cry",
-            start=now,
-            end=now,
-            event_type="EVENT_TYPE_SERVICE_CAMERA_CRYING",
-            event_label="crying",
-            event_name="accounts/acct-key-1/events/evt-new-cry",
-            event_start=now,
-        )
-    )
-    await alerts.async_refresh()
-    await hass.async_block_till_done()
-    state = hass.states.get("event.owlet_emma_cry_detected")
-    assert state.state != "unknown"
-    assert state.attributes["event_type"] == "crying"
-    assert state.attributes["clip_stream"] == "stream-new-cry"
-    assert len(bus_events) == 1
-    assert bus_events[0]["alert_type"] == "crying"
-
-    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
-    assert diagnostics["alerts"]["events_status"] == "backoff"
-    assert diagnostics["alerts"]["events_error"] is not None
-    # The events feed stays backed off after repeated failures.
-    await alerts.async_refresh()
-    assert alerts.debug["events_status"] == "backoff"

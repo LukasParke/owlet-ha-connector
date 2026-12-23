@@ -84,7 +84,6 @@ PLATFORMS: list[Platform] = [
     Platform.SWITCH,
     Platform.CAMERA,
     Platform.BUTTON,
-    Platform.EVENT,
 ]
 
 
