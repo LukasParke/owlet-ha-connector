@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.8.4]
+- Pinned `pycares==4.5.0` in the legacy CI job: newer pycares releases spawn a daemon DNS thread that the older pytest-homeassistant plugin treats as a leaked thread during teardown.
+
 ## [0.8.3]
 - Moved the legacy HA 2025.1 compatibility pins inline into the CI workflow and deleted `requirements-dev-legacy.txt`, keeping the repository's dependency manifests clean (resolves the dev-only Dependabot alert noise).
 

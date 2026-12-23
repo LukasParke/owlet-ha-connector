@@ -37,6 +37,7 @@ jobs:
           bluetooth-auto-recovery==1.7.2
           PyTurboJPEG==1.7.5
           av==13.1.0
+          pycares==4.5.0
           numpy==2.2.0
           pillow==11.0.0
       - name: Run tests with coverage
