@@ -524,6 +524,24 @@ class OwletApiClient:
             debug["clips_account_payload"] = _payload_preview(payload)
         return items
 
+    async def async_get_events(
+        self,
+        *,
+        filter: str | None = None,
+        total_size: int = 100,
+    ) -> list[dict[str, Any]]:
+        """GET v2/accounts/{accountId}/events (account alert/event history)."""
+        params: dict[str, Any] = {"totalSize": str(total_size)}
+        if filter:
+            params["filter"] = filter
+        payload = await self._request(
+            "GET",
+            f"v2/accounts/{self.uid}/events",
+            params=params,
+            expect_404=[],
+        )
+        return [item for item in _as_list(payload, "events") if isinstance(item, dict)]
+
     async def async_get_morning_report(
         self, profile_id: str, day: date
     ) -> dict[str, Any] | None:

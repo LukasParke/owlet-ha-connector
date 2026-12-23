@@ -29,6 +29,7 @@ _CODEC_AAC_LATM: Final = 0x88
 _TS_STREAM_AAC_ADTS: Final = 0x0F
 _TS_STREAM_AAC_LATM: Final = 0x11
 _STREAM_PATH: Final = "/owlet-cam.ts"
+_AUDIO_STREAM_PATH: Final = "/owlet-cam.aac"
 
 type AsyncCallback = Callable[[], Awaitable[None]]
 
@@ -47,6 +48,9 @@ class H264LoopbackServer:
         self._on_last_client = on_last_client
         self._server: asyncio.Server | None = None
         self._subscribers: dict[asyncio.Queue[bytes | None], bool] = {}
+        # Audio-only consumers (/owlet-cam.aac) receive raw self-describing AAC
+        # (ADTS or LOAS) frames without an MPEG-TS container or video track.
+        self._audio_subscribers: set[asyncio.Queue[bytes | None]] = set()
         self._client_tasks: set[asyncio.Task[None]] = set()
         self._parameter_sets: dict[int, bytes] = {}
         self._gop: list[bytes] = []
@@ -64,16 +68,35 @@ class H264LoopbackServer:
     @property
     def client_count(self) -> int:
         """Return the number of active local media consumers."""
-        return len(self._subscribers)
+        return len(self._subscribers) + len(self._audio_subscribers)
+
+    @property
+    def audio_client_count(self) -> int:
+        """Return the number of active audio-only consumers."""
+        return len(self._audio_subscribers)
 
     @property
     def url(self) -> str | None:
-        """Return the private loopback source without performing I/O."""
+        """Return the private loopback video source without performing I/O."""
+        port = self._port
+        if port is None:
+            return None
+        return f"http://127.0.0.1:{port}{_STREAM_PATH}"
+
+    @property
+    def audio_url(self) -> str | None:
+        """Return the private audio-only loopback source without I/O."""
+        port = self._port
+        if port is None:
+            return None
+        return f"http://127.0.0.1:{port}{_AUDIO_STREAM_PATH}"
+
+    @property
+    def _port(self) -> int | None:
         server = self._server
         if server is None or not server.sockets:
             return None
-        port = server.sockets[0].getsockname()[1]
-        return f"http://127.0.0.1:{port}{_STREAM_PATH}"
+        return int(server.sockets[0].getsockname()[1])
 
     async def async_start(self) -> str:
         """Bind an ephemeral IPv4 loopback port and return its source URL."""
@@ -136,29 +159,35 @@ class H264LoopbackServer:
 
     async def async_publish_audio(self, frame: bytes, *, codec_id: int) -> bool:
         """Publish one supported AAC access unit without affecting video health."""
-        if not self._audio_enabled or not self._healthy or not frame:
+        if not self._audio_enabled or not frame:
             return False
-        if codec_id == _CODEC_AAC_RAW:
-            access_unit = _adts_header(len(frame)) + frame
-            stream_type = _TS_STREAM_AAC_ADTS
-        elif codec_id == _CODEC_AAC_ADTS and _is_adts(frame):
+        if _is_adts(frame):
+            # Native ADTS AAC-LC frames are already self-describing (this is
+            # what Owlet Cam 1 sends even when it labels the codec 0x88).
             access_unit = frame
             stream_type = _TS_STREAM_AAC_ADTS
-        elif codec_id == _CODEC_AAC_LATM:
-            # Owlet Cam 1 reports Kalay codec 0x88 but returns bare AAC-LC
-            # access units. Preserve genuine LOAS frames for other models; add
-            # ADTS configuration to the observed bare Owlet access units.
-            if _is_adts(frame):
-                access_unit = frame
-                stream_type = _TS_STREAM_AAC_ADTS
-            elif _is_loas(frame):
-                access_unit = frame
-                stream_type = _TS_STREAM_AAC_LATM
-            else:
-                access_unit = _adts_header(len(frame)) + frame
-                stream_type = _TS_STREAM_AAC_ADTS
+        elif _is_loas(frame):
+            access_unit = frame
+            stream_type = _TS_STREAM_AAC_LATM
+        elif codec_id in (_CODEC_AAC_RAW, _CODEC_AAC_ADTS, _CODEC_AAC_LATM):
+            # Bare AAC access units: add the ADTS header the Owlet apps use
+            # (AAC-LC, 8 kHz, mono). Honouring self-describing framing first
+            # keeps other camera models working regardless of their codec id.
+            access_unit = _adts_header(len(frame)) + frame
+            stream_type = _TS_STREAM_AAC_ADTS
         else:
             return False
+
+        # Audio-only consumers get self-describing AAC frames immediately,
+        # even before the first video keyframe makes the TS muxer healthy.
+        for queue in tuple(self._audio_subscribers):
+            try:
+                queue.put_nowait(access_unit)
+            except asyncio.QueueFull:
+                self._disconnect_slow_subscriber(queue)
+        if not self._healthy:
+            return True
+
         payload = self._muxer.mux_audio_access_unit(
             access_unit, stream_type=stream_type
         )
@@ -180,7 +209,10 @@ class H264LoopbackServer:
             server.close()
         for queue in tuple(self._subscribers):
             self._disconnect_slow_subscriber(queue)
+        for queue in tuple(self._audio_subscribers):
+            self._disconnect_slow_subscriber(queue)
         self._subscribers.clear()
+        self._audio_subscribers.clear()
         if self._client_tasks:
             tasks = tuple(self._client_tasks)
             _done, pending = await asyncio.wait(
@@ -226,12 +258,15 @@ class H264LoopbackServer:
                 await _async_write_response(writer, b"400 Bad Request")
                 return
             request_line = request.split(b"\r\n", 1)[0]
+            is_audio_only = request_line.startswith(
+                f"GET {_AUDIO_STREAM_PATH} HTTP/1.".encode()
+            )
             expected = f"GET {_STREAM_PATH} HTTP/1.".encode()
-            if not request_line.startswith(expected):
+            if not is_audio_only and not request_line.startswith(expected):
                 await _async_write_response(writer, b"404 Not Found")
                 return
 
-            first_client = not self._subscribers
+            first_client = self.client_count == 0
             if first_client:
                 try:
                     await self._on_first_client()
@@ -239,14 +274,19 @@ class H264LoopbackServer:
                     await _async_write_response(writer, b"503 Service Unavailable")
                     return
             queue = asyncio.Queue(maxsize=_SUBSCRIBER_QUEUE_DEPTH)
-            self._subscribers[queue] = bool(self._gop) and self._healthy
+            if is_audio_only:
+                self._audio_subscribers.add(queue)
+                content_type = b"audio/aac"
+            else:
+                self._subscribers[queue] = bool(self._gop) and self._healthy
+                content_type = b"video/mp2t"
             writer.write(
                 b"HTTP/1.1 200 OK\r\n"
-                b"Content-Type: video/mp2t\r\n"
+                b"Content-Type: " + content_type + b"\r\n"
                 b"Cache-Control: no-store\r\n"
                 b"Connection: close\r\n\r\n"
             )
-            if self._gop and self._healthy:
+            if not is_audio_only and self._gop and self._healthy:
                 writer.write(b"".join(self._gop))
             await writer.drain()
             disconnect_task = asyncio.create_task(reader.read())
@@ -277,7 +317,8 @@ class H264LoopbackServer:
                 await asyncio.gather(*tasks, return_exceptions=True)
             if queue is not None:
                 self._subscribers.pop(queue, None)
-                if not self._subscribers and not self._stopping:
+                self._audio_subscribers.discard(queue)
+                if self.client_count == 0 and not self._stopping:
                     await self._on_last_client()
             writer.close()
             try:
@@ -293,6 +334,7 @@ class H264LoopbackServer:
 
     def _disconnect_slow_subscriber(self, queue: asyncio.Queue[bytes | None]) -> None:
         self._subscribers.pop(queue, None)
+        self._audio_subscribers.discard(queue)
         while not queue.empty():
             with suppress(asyncio.QueueEmpty):
                 queue.get_nowait()

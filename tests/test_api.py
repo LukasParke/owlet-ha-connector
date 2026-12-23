@@ -31,6 +31,7 @@ from .helpers import (
     ACCOUNT_CLIPS_URL,
     ACCOUNT_URL,
     CLIPS_RE,
+    EVENTS_RE,
     IDENTITY_RE,
     INSIGHTS_RE,
     PROD,
@@ -447,3 +448,29 @@ async def test_unexpected_clips_payload_shape_is_recorded(aioclient_mock, api_se
         == []
     )
     assert debug["clips_profile_payload"] == '{"videoClips": [{"name": "x"}]}'
+
+
+async def test_get_events_sends_filter_and_parses_events(aioclient_mock, api_session):
+    client = await _signed_in_client(aioclient_mock, api_session)
+    aioclient_mock.get(
+        EVENTS_RE,
+        side_effect=sequence(
+            {"json": {"events": [{"name": "evt-1", "eventType": "X"}]}},
+            {"status": 404, "json": {"message": "not found"}},
+        ),
+    )
+    events = await client.async_get_events(
+        filter="(eventType=EVENT_TYPE_SERVICE_CAMERA_CRYING) AND (startTime >= 2026-12-23T00:00:00+00:00)",
+        total_size=50,
+    )
+    assert events == [{"name": "evt-1", "eventType": "X"}]
+    call = aioclient_mock.mock_calls[-1]
+    query = parse_qs(urlsplit(str(call[1])).query)
+    assert query["totalSize"] == ["50"]
+    assert "EVENT_TYPE_SERVICE_CAMERA_CRYING" in query["filter"][0]
+
+    # Missing event feed (404) is treated as no events, not an error.
+    assert await client.async_get_events() == []
+    query = parse_qs(urlsplit(str(aioclient_mock.mock_calls[-1][1])).query)
+    assert query["totalSize"] == ["100"]
+    assert "filter" not in query

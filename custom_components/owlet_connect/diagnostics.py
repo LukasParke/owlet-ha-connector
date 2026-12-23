@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.redact import async_redact_data
 
 from .const import (
+    CONF_ALERT_INTERVAL,
     CONF_AUTO_PREPARE_NATIVE,
     CONF_BACKFILL,
     CONF_BRIDGE_INTERVAL,
@@ -24,6 +25,7 @@ from .const import (
     CONF_NATIVE_SENSORS,
     CONF_NATIVE_VIDEO,
     CONF_REGION,
+    DEFAULT_ALERT_INTERVAL,
     DEFAULT_AUTO_PREPARE_NATIVE,
     DEFAULT_BACKFILL,
     DEFAULT_BRIDGE_INTERVAL,
@@ -200,6 +202,16 @@ async def async_get_config_entry_diagnostics(
                 "stream_frames": snap.stream_frames,
                 "stream_reconnect_count": snap.stream_reconnect_count,
                 "audio_status": snap.audio_status,
+                "audio_frames": snap.audio_frames,
+                "audio_bytes": snap.audio_bytes,
+                "audio_codec_id": (
+                    f"0x{snap.audio_codec_id:04x}"
+                    if snap.audio_codec_id is not None
+                    else None
+                ),
+                "audio_native_framing": snap.audio_native_framing,
+                "audio_last_frame_at": _jsonable(snap.audio_last_frame_at),
+                "audio_last_error_code": snap.audio_last_error_code,
                 "local_sensors_enabled": manager.local_sensors_enabled,
                 "sensors": {
                     "temperature": snap.temperature,
@@ -285,6 +297,9 @@ async def async_get_config_entry_diagnostics(
             "cloud_interval_effective": entry.options.get(
                 CONF_CLOUD_INTERVAL, DEFAULT_CLOUD_INTERVAL
             ),
+            "alert_interval_effective": entry.options.get(
+                CONF_ALERT_INTERVAL, DEFAULT_ALERT_INTERVAL
+            ),
             "backfill_effective": bool(
                 entry.options.get(
                     CONF_BACKFILL,
@@ -339,6 +354,11 @@ async def async_get_config_entry_diagnostics(
         },
         "bridge": bridge_diag,
         "native": native_diag,
+        "alerts": (
+            runtime.alerts.diagnostics()
+            if getattr(runtime, "alerts", None) is not None
+            else {"enabled": False}
+        ),
         "live_stream": {
             "url_configured": bool(runtime.live_stream_url),
         },

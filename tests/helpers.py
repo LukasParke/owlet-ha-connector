@@ -44,6 +44,7 @@ CLIPS_RE = re.compile(
     rf"https://accounts\.owletdata\.com/v2/accounts/{UID}/profiles/profile-1/clips\?.*"
 )
 ACCOUNT_CLIPS_URL = f"{PROD}/v2/accounts/{UID}/clips"
+EVENTS_RE = re.compile(rf"https://accounts\.owletdata\.com/v2/accounts/{UID}/events(\?.*)?$")
 
 # AWS STS + Kinesis Video mocks
 AWS_REGION = "us-east-2"
@@ -126,6 +127,7 @@ def register_cloud(mock: AiohttpClientMocker, *, insights: dict | None = None) -
     mock.get(SLEEP_SESSIONS_RE, json=SLEEP_SESSIONS)
     mock.get(CLIPS_RE, json={"clips": CLIPS})
     mock.get(ACCOUNT_CLIPS_URL, json={"clips": CLIPS})
+    mock.get(EVENTS_RE, json={"events": []})
 
 
 def register_ayla(mock: AiohttpClientMocker, vitals: dict | None = None) -> None:

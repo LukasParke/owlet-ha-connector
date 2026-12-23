@@ -24,6 +24,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .audio import async_signed_audio_url
 from .aws import OwletAwsError
 from .coordinator import OwletCloudCoordinator, OwletRuntimeData
 from .entity import profile_device_info
@@ -118,6 +119,7 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
         self._native_image_cache: tuple[float, bytes] | None = None
         self._live_image_cache: tuple[float, bytes] | None = None
         self._native_snapshot_lock = asyncio.Lock()
+        self._audio_url_cache: tuple[float, str | None] | None = None
 
     @property
     def device_info(self):
@@ -218,8 +220,12 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
                     "native_application_status": snap.application_status,
                     "native_stream_status": snap.stream_status,
                     "native_stream_healthy": snap.stream_healthy,
+                    "audio_status": snap.audio_status,
                 }
             )
+            audio_url = self._audio_stream_url(manager)
+            if audio_url:
+                attrs["audio_stream_url"] = audio_url
         if clip is not None:
             attrs.update(
                 {
@@ -256,6 +262,27 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
             if clip_status:
                 attrs["clips_status"] = clip_status
         return {key: value for key, value in attrs.items() if value is not None}
+
+    def _audio_stream_url(self, manager: Any) -> str | None:
+        """Return a cached signed URL for the audio-only stream."""
+        now = time.monotonic()
+        cached = self._audio_url_cache
+        if cached is not None and now - cached[0] < 12 * 3600:
+            return cached[1]
+        url: str | None = None
+        if (
+            self.hass is not None
+            and getattr(manager, "audio_enabled", False)
+            and getattr(manager, "stream_available", False)
+        ):
+            url = async_signed_audio_url(
+                self.hass, self._runtime.entry_id, self._profile_id
+            )
+        # Only cache successful URLs so the attribute appears as soon as the
+        # native runtime becomes ready after startup.
+        if url is not None:
+            self._audio_url_cache = (now, url)
+        return url
 
     async def _async_native_snapshot(self, manager: Any) -> bytes | None:
         """Capture and decode a native H.264 snapshot with a short cache."""

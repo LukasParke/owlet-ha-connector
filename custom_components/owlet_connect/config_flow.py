@@ -23,6 +23,7 @@ from .api import (
 )
 from .ayla import OwletAylaClient
 from .const import (
+    CONF_ALERT_INTERVAL,
     CONF_AUTO_PREPARE_NATIVE,
     CONF_BACKFILL,
     CONF_BRIDGE_INTERVAL,
@@ -39,6 +40,7 @@ from .const import (
     CONF_NATIVE_VIDEO,
     CONF_REGION,
     CONF_RUNTIME_PACKAGE,
+    DEFAULT_ALERT_INTERVAL,
     DEFAULT_AUTO_PREPARE_NATIVE,
     DEFAULT_BACKFILL,
     DEFAULT_BRIDGE_INTERVAL,
@@ -55,9 +57,11 @@ from .const import (
     DEFAULT_NATIVE_VIDEO,
     DOMAIN,
     ENVIRONMENTS,
+    MAX_ALERT_INTERVAL,
     MAX_BRIDGE_INTERVAL,
     MAX_NATIVE_IDLE_TIMEOUT,
     MAX_UPDATE_INTERVAL,
+    MIN_ALERT_INTERVAL,
     MIN_BRIDGE_INTERVAL,
     MIN_NATIVE_IDLE_TIMEOUT,
     MIN_UPDATE_INTERVAL,
@@ -90,7 +94,7 @@ def _email_selector() -> selector.TextSelector:
 class OwletConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle the Owlet Connect config flow."""
 
-    VERSION = 1
+    VERSION = 2
 
     @staticmethod
     @callback
@@ -371,6 +375,11 @@ class OwletConnectOptionsFlow(OptionsFlow):
                         ),
                         CONF_LIVE_INTERVAL: int(user_input[CONF_LIVE_INTERVAL]),
                         CONF_CLOUD_INTERVAL: int(user_input[CONF_CLOUD_INTERVAL]),
+                        CONF_ALERT_INTERVAL: int(
+                            user_input.get(
+                                CONF_ALERT_INTERVAL, DEFAULT_ALERT_INTERVAL
+                            )
+                        ),
                     }
                 )
 
@@ -483,6 +492,16 @@ class OwletConnectOptionsFlow(OptionsFlow):
                 ): vol.All(
                     vol.Coerce(int),
                     vol.Range(min=MIN_UPDATE_INTERVAL, max=MAX_UPDATE_INTERVAL),
+                ),
+                vol.Required(
+                    CONF_ALERT_INTERVAL,
+                    default=_int_or(
+                        _default(CONF_ALERT_INTERVAL, DEFAULT_ALERT_INTERVAL),
+                        DEFAULT_ALERT_INTERVAL,
+                    ),
+                ): vol.All(
+                    vol.Coerce(int),
+                    vol.Range(min=MIN_ALERT_INTERVAL, max=MAX_ALERT_INTERVAL),
                 ),
             }
         )

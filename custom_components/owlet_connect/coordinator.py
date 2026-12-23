@@ -165,6 +165,8 @@ class OwletRuntimeData:
     # Optional live video: an explicit RTSP/HLS URL or an Owlet-To-Rtsp bridge.
     live_stream_url: str | None = None
     bridge: "OwletBridgeCoordinator | None" = None
+    # Camera alert events (cry/sound/motion/room comfort) poller.
+    alerts: Any = None
     # Native TUTK live streaming runtime managers, keyed by profile id.
     native_managers: dict[str, Any] = field(default_factory=dict)
     native_root: Any = None

@@ -328,6 +328,18 @@ class OwletRuntimeManager:
         return self._stream_server.url
 
     @property
+    def audio_enabled(self) -> bool:
+        """Return whether incoming camera audio is enabled."""
+        return self._audio_enabled
+
+    @property
+    def audio_source_url(self) -> str | None:
+        """Return the audio-only loopback URL without starting any I/O."""
+        if not self._audio_enabled:
+            return None
+        return self._stream_server.audio_url
+
+    @property
     def local_sensors_enabled(self) -> bool:
         """Return whether the optional embedded telemetry path is enabled."""
         return self._local_sensors_enabled
@@ -736,6 +748,25 @@ class OwletRuntimeManager:
                 "stream_runtime_missing", "The live stream helper is unavailable"
             )
         return await self._stream_server.async_start()
+
+    async def async_get_audio_stream_source(self) -> str:
+        """Return the audio-only loopback source URL (starting the listener)."""
+        self._raise_if_stopped()
+        if not self._audio_enabled:
+            raise OwletRuntimeError(
+                "audio_disabled", "Native live stream audio is disabled"
+            )
+        if not self.stream_available:
+            raise OwletRuntimeError(
+                "stream_runtime_missing", "The live stream helper is unavailable"
+            )
+        await self._stream_server.async_start()
+        url = self._stream_server.audio_url
+        if url is None:
+            raise OwletRuntimeError(
+                "stream_runtime_missing", "The audio loopback server is unavailable"
+            )
+        return url
 
     async def async_prewarm_stream(self) -> str:
         """Bind the listener and start the producer ahead of the first viewer.
@@ -1306,6 +1337,7 @@ class OwletRuntimeManager:
                     self.snapshot.stream_last_stopped_at
                 ),
                 "consumers": self._stream_server.client_count,
+                "audio_consumers": self._stream_server.audio_client_count,
                 "binding": "127.0.0.1" if self._stream_server.url else None,
                 "audio": {
                     "enabled": self._audio_enabled,

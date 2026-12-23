@@ -25,6 +25,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .alerts import OwletAlertsCoordinator
 from .api import (
     OwletAccountNotFoundError,
     OwletApiClient,
@@ -72,6 +73,7 @@ from .entity import account_device_info
 from .native.acquire import async_prepare_runtime as async_prepare_native_runtime
 from .native.cloud import NativeCloudAdapter
 from .native.manager import OwletRuntimeManager
+from .audio import async_register_audio_view
 from .statistics_backfill import async_backfill_runtime
 
 _LOGGER = logging.getLogger(__name__)
@@ -82,7 +84,26 @@ PLATFORMS: list[Platform] = [
     Platform.SWITCH,
     Platform.CAMERA,
     Platform.BUTTON,
+    Platform.EVENT,
 ]
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Migrate v1 config entries to v2 (audio enabled by default)."""
+    if entry.version < 2:
+        data = dict(entry.data)
+        options = dict(entry.options)
+        # In v1 native audio was experimental and off by default. It now works
+        # with the Owlet camera audio stream, so carry existing entries over to
+        # audio-on while keeping the option to switch back to video-only.
+        data[CONF_NATIVE_AUDIO] = True
+        if CONF_NATIVE_AUDIO in options:
+            options[CONF_NATIVE_AUDIO] = True
+        hass.config_entries.async_update_entry(
+            entry, data=data, options=options, version=2
+        )
+        _LOGGER.debug("Migrated Owlet Connect entry %s to version 2", entry.entry_id)
+    return True
 
 
 async def _async_prepare_native_runtime(
@@ -227,6 +248,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ),
     )
 
+    # Camera alert events (cry, sound, motion, room comfort) polled separately
+    # from the slower cloud summary so notification automations are timely.
+    alerts = OwletAlertsCoordinator(hass, entry, client, cloud)
+    try:
+        await alerts.async_config_entry_first_refresh()
+    except ConfigEntryAuthFailed:
+        raise
+    except Exception as err:  # noqa: BLE001 - alerts are optional
+        _LOGGER.warning(
+            "Initial camera alert refresh failed (will retry): %s", err
+        )
+    runtime.alerts = alerts
+
     # Native TUTK live streaming: one runtime manager per camera DSN. The
     # helper binaries are downloaded from our pinned helper release and the
     # proprietary ThroughTek libraries come from a user-supplied .owletcam
@@ -316,6 +350,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id, **account_device_info(runtime)
     )
+
+    async_register_audio_view(hass)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

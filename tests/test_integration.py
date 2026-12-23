@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.owlet_connect.const import (
+    CONF_ALERT_INTERVAL,
     CONF_AUTO_PREPARE_NATIVE,
     CONF_BACKFILL,
     CONF_BRIDGE_INTERVAL,
@@ -66,6 +67,7 @@ from .helpers import (
     AYLA_DEVICES_URL,
     CLIPS_RE,
     DEVICES_URL,
+    EVENTS_RE,
     HLS_PLAYBACK_URL,
     IDENTITY_RE,
     INSIGHTS_RE,
@@ -440,6 +442,7 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
             CONF_BACKFILL: True,
             CONF_LIVE_INTERVAL: 45,
             CONF_CLOUD_INTERVAL: 600,
+            CONF_ALERT_INTERVAL: 60,
         },
     )
     await hass.async_block_till_done()
@@ -460,6 +463,7 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
         CONF_BACKFILL: True,
         CONF_LIVE_INTERVAL: 45,
         CONF_CLOUD_INTERVAL: 600,
+        CONF_ALERT_INTERVAL: 60,
     }
     assert entry.state is config_entries.ConfigEntryState.LOADED
     # Reloaded without Ayla: sock entities are no longer provided (HA restores
@@ -618,6 +622,7 @@ async def test_cloud_entities_appear_when_new_groups_show_up(
     aioclient_mock.get(SLEEP_WINDOW_URL, json=SLEEP_WINDOW)
     aioclient_mock.get(SLEEP_SESSIONS_RE, json=SLEEP_SESSIONS)
     aioclient_mock.get(CLIPS_RE, json={"clips": CLIPS})
+    aioclient_mock.get(EVENTS_RE, json={"events": []})
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -827,6 +832,7 @@ async def test_clips_fall_back_to_account_clip_list(
     aioclient_mock.get(INSIGHTS_RE, json=INSIGHTS)
     aioclient_mock.get(SLEEP_WINDOW_URL, json=SLEEP_WINDOW)
     aioclient_mock.get(SLEEP_SESSIONS_RE, json=SLEEP_SESSIONS)
+    aioclient_mock.get(EVENTS_RE, json={"events": []})
     aioclient_mock.get(CLIPS_RE, status=404, json={"message": "not found"})
     aioclient_mock.get(
         ACCOUNT_CLIPS_URL, json={"clips": [*CLIPS, other_profile_clip]}
@@ -1083,6 +1089,7 @@ def _register_cloud_manual(
         aioclient_mock.get(INSIGHTS_RE, json=insights)
     aioclient_mock.get(SLEEP_WINDOW_URL, json=SLEEP_WINDOW)
     aioclient_mock.get(SLEEP_SESSIONS_RE, json=SLEEP_SESSIONS)
+    aioclient_mock.get(EVENTS_RE, json={"events": []})
     if clips is _DEFAULT:
         aioclient_mock.get(CLIPS_RE, json={"clips": CLIPS})
     elif clips is not None:
@@ -1645,7 +1652,22 @@ class _FakeNativeSnapshot:
             stream_active=False,
             stream_frames=0,
             stream_reconnect_count=0,
-            audio_status="disabled",
+            audio_status="streaming",
+            audio_frames=12,
+            audio_bytes=3456,
+            audio_codec_id=0x88,
+            audio_native_framing="adts",
+            audio_last_frame_at=None,
+            audio_last_error_code=None,
+            stream_session_count=1,
+            stream_last_started_at=None,
+            stream_last_frame_at=None,
+            stream_last_interruption_at=None,
+            stream_last_interruption_code=None,
+            stream_last_recovery_at=None,
+            stream_last_stopped_at=None,
+            stream_stop_count=0,
+            stream_bytes=0,
             last_sensor_update_at=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
             frame_probe=None,
             last_frame_probe=None,
@@ -1674,7 +1696,9 @@ class _FakeNativeManager:
         self.snapshot_available = True
         self.frame_probe_available = True
         self.local_sensors_enabled = bool(kwargs.get("enable_local_sensors", True))
+        self.audio_enabled = bool(kwargs.get("enable_audio", True))
         self.source = "http://127.0.0.1:9999/owlet-cam.ts"
+        self.audio_source = "http://127.0.0.1:9999/owlet-cam.aac"
         self.listeners: set = set()
         self.probe_calls = 0
         self.prewarm_calls = 0
@@ -1698,6 +1722,11 @@ class _FakeNativeManager:
 
     async def async_get_stream_source(self):
         return self.source
+
+    async def async_get_audio_stream_source(self):
+        if not self.audio_enabled:
+            raise RuntimeError("audio disabled")
+        return self.audio_source
 
     async def async_capture_snapshot(self, decode):
         self.capture_calls += 1
@@ -1732,6 +1761,7 @@ async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioc
     assert len(_FakeNativeManager.created) == 1
     manager = _FakeNativeManager.created[0]
     assert manager.camera_identifier == "OC0982091907118"
+    assert manager.audio_enabled is True
     assert entry.runtime_data.native_managers == {"profile-1": manager}
     # Auto-probed in the background because a runtime package is present, and
     # pre-warmed because keep-warm is enabled.
@@ -1759,6 +1789,7 @@ async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioc
     assert camera_state is not None
     assert camera_state.attributes["stream_mode"] == "live_native"
     assert camera_state.attributes["native_status"] == "ready"
+    assert camera_state.attributes["audio_status"] == "streaming"
     camera = hass.data["camera"].get_entity("camera.owlet_emma_camera")
     assert await camera.stream_source() == "http://127.0.0.1:9999/owlet-cam.ts"
 
@@ -2124,6 +2155,7 @@ async def test_stale_empty_entities_are_cleaned_up_and_only_data_shown(
 
     aioclient_mock.get(CLIPS_RE, side_effect=_clips_side_effect)
     aioclient_mock.get(ACCOUNT_CLIPS_URL, json={"clips": []})
+    aioclient_mock.get(EVENTS_RE, json={"events": []})
 
     # First setup: full data -> all optional groups/entities are created.
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -2172,3 +2204,87 @@ async def test_stale_empty_entities_are_cleaned_up_and_only_data_shown(
     assert registry.async_get("sensor.owlet_emma_cry_events") is None
     assert registry.async_get("sensor.owlet_emma_latest_camera_clip") is None
     assert registry.async_get("sensor.owlet_emma_room_temperature_today_avg") is not None
+
+
+async def test_migrate_entry_enables_native_audio(hass: HomeAssistant, aioclient_mock):
+    """v1 entries had audio off by default; migration turns it on."""
+    entry = _make_entry(
+        version=1,
+        data={CONF_ENABLE_AYLA: False, CONF_NATIVE_AUDIO: False},
+        options={CONF_NATIVE_AUDIO: False},
+    )
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.version == 2
+    assert entry.data[CONF_NATIVE_AUDIO] is True
+    assert entry.options[CONF_NATIVE_AUDIO] is True
+
+
+async def test_audio_stream_url_attribute_and_options_default(
+    hass: HomeAssistant, aioclient_mock
+):
+    """Camera exposes a signed audio URL when native audio is available."""
+    from custom_components.owlet_connect.camera import OwletClipCamera
+
+    assert _make_entry().options.get(CONF_NATIVE_AUDIO) is None
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    _register_cloud(aioclient_mock)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Without http/setup in the test harness the audio URL is omitted, but the
+    # signed-url helper is exercised directly with a stub http component.
+    camera = hass.data["camera"].get_entity("camera.owlet_emma_camera")
+    assert isinstance(camera, OwletClipCamera)
+
+    class _Http:
+        def register_view(self, view):
+            self.view = view
+
+    camera.hass.http = _Http()
+    calls = []
+    camera._runtime.entry_id = entry.entry_id
+
+    from custom_components.owlet_connect import audio as audio_module
+
+    monkeypatch_url = "https://ha.example/api/owlet_connect/audio/signed"
+    original = audio_module.async_signed_audio_url
+
+    def fake_signed(hass_arg, entry_id, profile_id):
+        calls.append((entry_id, profile_id))
+        return monkeypatch_url
+
+    audio_module.async_signed_audio_url = fake_signed
+    # camera.py imported the helper directly; patch the module-level reference.
+    import custom_components.owlet_connect.camera as camera_module
+
+    camera_module.async_signed_audio_url = fake_signed
+    try:
+        # A real native manager is required for stream_available; inject a stub
+        # into the runtime for the URL attribute check.
+        from types import SimpleNamespace
+
+        class _Manager:
+            audio_enabled = True
+            stream_available = True
+            snapshot = SimpleNamespace(
+                status="ready",
+                last_error_code=None,
+                libraries_compatible=True,
+                application_status="stored",
+                stream_status="streaming",
+                stream_healthy=True,
+                audio_status="streaming",
+            )
+
+        manager = _Manager()
+        camera._runtime.native_managers["profile-1"] = manager
+        state = camera.extra_state_attributes
+        assert state["audio_status"] == "streaming"
+        assert state["audio_stream_url"] == monkeypatch_url
+        assert calls == [(entry.entry_id, "profile-1")]
+    finally:
+        camera_module.async_signed_audio_url = original

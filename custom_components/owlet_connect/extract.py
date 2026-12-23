@@ -961,6 +961,7 @@ class ClipInfo:
     name: str | None = None
     event_type: str | None = None
     event_label: str | None = None
+    event_name: str | None = None
     event_start: datetime | None = None
     service: str | None = None
     profile: str | None = None
@@ -996,6 +997,7 @@ def parse_clips(payload: Any) -> list[ClipInfo]:
                 name=to_text(item.get("name")),
                 event_type=event_type,
                 event_label=clip_event_label(event_type),
+                event_name=to_text(event.get("name")),
                 event_start=parse_dt(event.get("startTime")),
                 service=to_text(item.get("service")),
                 profile=to_text(item.get("profile")),

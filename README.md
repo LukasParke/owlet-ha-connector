@@ -44,7 +44,8 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 | Owlet cloud (REST, default every 5 min; static account resources cached 30 min) | Sleep grade, total sleep, night wakings, longest stretch, deep/light/awake durations, 7-night sleep averages, sock wearing score, pulse-rate & oxygen weekly averages, **full room-environment data** (today's daily average, weekly min/max/average and history average for temperature, humidity and noise — each with its condition — plus the 7-day daily breakdown, trend, insight and 48-point hourly history), cry events list & cry report, predicted sleep window, last sleep session start/end/duration/type, "sleep in progress" |
 | **Statistics backfill** (recorder) | Imports Owlet's hourly room-environment history, 7-day daily aggregates and past nightly sleep reports into Home Assistant long-term statistics, so history graphs are filled in immediately and new hourly points are added on every poll |
 | Camera clips (Owlet clip list + AWS Kinesis Video, with the cloud poll) | Latest recorded clip per camera as the **camera entity fallback** (HLS stream + still image decoded from the MP4), clip sensors (latest clip start/event, 7-day clip count), clip count/event/name/stream attributes, cry events with clip references |
-| **Native live video** (embedded TUTK runtime, default enabled) | **Live H.264 video in the camera entity** (loopback MPEG-TS source for HA stream, optional AAC audio), live JPEG snapshots, runtime status + probe diagnostics, and optional live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal; native Home Assistant device classes/units, Wi-Fi as diagnostic) emitted by the camera during the stream session |
+| **Native live video** (embedded TUTK runtime, default enabled) | **Live H.264 video with AAC audio in the camera entity** (loopback MPEG-TS source for HA stream; audio on by default), live JPEG snapshots, an **audio-only stream** (loopback `/owlet-cam.aac`, authenticated HA URL + media source), runtime status + probe diagnostics, and optional live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal; native Home Assistant device classes/units, Wi-Fi as diagnostic) emitted by the camera during the stream session |
+| **Camera alert events** (polled every 30 s by default) | Owlet camera alerts as Home Assistant **event entities**: `Cry detected`, `Sound detected`, `Motion detected`, `Room comfort alert` (temperature/humidity high/low), fed from Owlet's account event feed and recorded-clips events, plus an `owlet_connect_alert` bus event for automations |
 | Optional Owlet-To-Rtsp bridge (default 10 s live-sensor poll) | Live RTSP stream + bridge live JPEG snapshots + live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal) — alternative/fallback when not using the embedded runtime |
 | Ayla cloud (live, default every 30 s) | Oxygen saturation, heart rate, 10-minute oxygen average, skin temperature (°C), perfusion index, sleep state (enum), body position, sock battery, battery time remaining, last reading time, base-station state, charging/connection status, Bluetooth RSSI, alarm thresholds/masks; binary sensors for connectivity, awake, base-station power and the sock's alarm bit field; a **Base station** on/off switch |
 
@@ -102,7 +103,7 @@ Options (configurable later from the integration's **Configure** button):
 | Enable live Sock telemetry (Ayla) | on | Toggle the live sock coordinator. |
 | Enable camera clips (AWS Kinesis Video) | on | List recorded camera clips and expose the clip camera entity / sensors. Turn off to skip the clips API and AWS calls entirely. |
 | Enable native live video streaming (embedded TUTK helper) | on | Use the embedded native runtime for live video/snapshots/live sensors once a `.owletcam` package is uploaded. |
-| Enable native live stream audio (experimental) | off | Incoming AAC-LC audio over the native stream. |
+| Enable native live stream audio (AAC-LC) | on | Incoming camera audio (AAC-LC, 8 kHz mono) in the native live stream and the audio-only stream. Turn off for video-only streaming. Existing v1 entries are migrated to on. |
 | Enable native live room sensors | on | Expose the helper's live room sensors while the native stream is active. |
 | Keep native camera session warm (fast live view) | on | Pre-connects the native camera stream once the runtime is ready and keeps it connected, caching the current H.264 GOP in the loopback server so live view opens almost immediately. The camera allows one session, so the Owlet phone app may be unable to stream while HA holds it warm; turn off if you use the phone app for live view. |
 | Native idle disconnect timeout | `120` s | When keep-warm is off: how long the native camera session stays connected after the last viewer leaves (10–3600 s). Reopening within this window is instant. |
@@ -114,6 +115,7 @@ Options (configurable later from the integration's **Configure** button):
 | Backfill long-term statistics from Owlet history | on | Import hourly environment history, daily aggregates and past sleep reports into recorder statistics. |
 | Live telemetry interval | `30` s | Poll interval for Ayla (`REAL_TIME_VITALS`). |
 | Cloud summary interval | `300` s | Poll interval for Owlet REST (insights, sleep window/sessions, clips; 15–3600 s). Static account resources are refreshed at most every 30 min; when the profile clips list is empty the heavier clip fallbacks are probed at most every 30 min. |
+| Camera alert poll interval | `30` s | Poll interval for Owlet camera event alerts (cry, sound, motion, room comfort; 15–3600 s). |
 
 ### Native live video streaming (embedded, fully automatic + cached)
 
@@ -189,7 +191,30 @@ Dream app archive containing x86_64 libraries).
   ```
 
   A shorter part duration lets the frontend start and advance playback sooner.
-  Keep `native_audio` off unless you need sound (video-only is lighter).
+
+**Audio (on by default in v0.6.0):**
+
+* The native camera session already receives incoming AAC-LC audio (8 kHz
+  mono) from the camera. The helper drains it over a separate pipe, and the
+  integration adds it to the same loopback MPEG-TS stream as the H.264 video,
+  so Home Assistant's live camera view plays sound as well as video (unmute
+  the player in the Home Assistant frontend). Camera models that send
+  self-describing ADTS/LOAS frames are passed through regardless of the codec
+  ID they advertise; bare AAC access units get the ADTS header the Owlet apps
+  use.
+* `audio_status` is exposed on the camera entity (`streaming` when frames are
+  arriving) and in `sensor.owlet_<name>_native_video_status` / diagnostics;
+  audio failures are isolated and never stop the video track.
+* **Audio-only stream.** With native audio enabled, the loopback server also
+  serves `/owlet-cam.aac` (raw ADTS/LOAS AAC, no video). Home Assistant
+  proxies it at the authenticated path
+  `/api/owlet_connect/audio/<entry_id>/<profile_id>` (a 24-hour signed URL is
+  exposed as the camera attribute `audio_stream_url` for external players
+  such as VLC, ffplay or go2rtc on the local network). It is also registered
+  as a **media source**: open **Media → Owlet Connect → `<child>` camera
+  audio** in Home Assistant
+  and play it on any media player that supports AAC/HTTP — no video is
+  streamed or decoded. (Media source URI: `media-source://owlet_connect/<entry_id>/<profile_id>`.)
 
 Notes:
 
@@ -198,11 +223,15 @@ Notes:
   session. Turn **Keep native camera session warm** off if you mostly watch in
   the Owlet app; HA then reconnects automatically when live view is opened and
   keeps the session for `native_idle_timeout` seconds (default 120).
-* Native live room sensors (`Native room temperature/humidity/noise/brightness`, `Native camera Wi-Fi signal`) update only
-  while the native stream session is active (the helper reports temperature,
-  humidity, noise, brightness and Wi-Fi RSSI from the video frame info and
-  camera telemetry); values are retained afterwards.
-* Audio is opt-in and experimental (AAC-LC, 8 kHz mono).
+* Native live room sensors (`Room temperature/humidity/noise/brightness (live)`,
+  `Camera Wi-Fi signal (live)`) update only while the native stream session is
+  active (the helper reports temperature, humidity, noise, brightness and
+  Wi-Fi RSSI from the video frame info and camera telemetry); values are
+  retained afterwards.
+* Audio uses the camera's own AAC-LC stream, untranscoded; the HA frontend
+  needs to be unmuted for sound. Disable `native_audio` in the options for a
+  lighter video-only session (the audio-only endpoint and media source item
+  then disappear as well).
 * The cached runtime lives in `<config>/owlet_connect/native/` (QEMU ~17 MB,
   helper ~3 MB, extracted libraries ~8 MB, SDK key mode 0600). It is preserved
   across HACS updates and restarts. No re-download occurs once ready.
@@ -502,6 +531,60 @@ stream camera:
 The bundled `camera` / `stream` components of Home Assistant provide the
 decoder; the integration adds no extra Python requirements.
 
+Camera attributes also include `audio_status` (when native audio is enabled),
+`native_stream_*`, `stream_mode`, clip metadata and `audio_stream_url` (a
+24-hour signed URL for the audio-only stream when the runtime is ready).
+
+### Camera alert events (`event.owlet_<name>_…`)
+
+For every profile with a camera, four Home Assistant **event entities** turn
+Owlet's camera alerts into native triggers for automations and notifications:
+
+| Entity | `event_type` values | Owlet alert |
+|---|---|---|
+| `Cry detected` | `crying` | Cry detection notification |
+| `Sound detected` | `sound` | Sound detection notification |
+| `Motion detected` | `motion` | Motion detection notification |
+| `Room comfort alert` | `temperature_high`, `temperature_low`, `humidity_high`, `humidity_low` | Room comfort / Sleep Assist notifications |
+
+Each new alert fires a state change on its event entity and a bus event named
+`owlet_connect_alert` with `entry_id`, `profile_id`, `alert_type` and the
+event's attributes (`owlet_event_type`, `event_name`, `started_at`, `ended_at`,
+`clip_stream`, `notes`, `temperature`, `temperature_unit`, `source`). Example
+automation:
+
+```yaml
+alias: Owlet camera alerts
+trigger:
+  - platform: state
+    entity_id:
+      - event.owlet_emma_cry_detected
+      - event.owlet_emma_sound_detected
+      - event.owlet_emma_motion_detected
+      - event.owlet_emma_room_comfort_alert
+action:
+  - action: notify.mobile_app_phone
+    data:
+      title: "{{ state_attr(trigger.entity_id, 'event_type') | replace('_', ' ') | title }}"
+      message: "{{ state_attr(trigger.entity_id, 'notes') or 'Owlet camera alert' }}"
+```
+
+Alerts are discovered by polling Owlet's account events feed
+(`GET v2/accounts/{accountId}/events`, filtered to the camera alert event
+types) every `alert_interval` seconds (default 30 s) and merged with the
+recorded-clips events (`cry`/`sound`/`motion`) already fetched by the cloud
+coordinator. Events already present when Home Assistant starts are recorded as
+seen without firing, and duplicates between the event feed and clip list are
+deduplicated by event name/start time. Only profiles that have a camera get
+alert entities.
+
+> Owlet's own push notifications are delivered through Firebase Cloud
+> Messaging, which Home Assistant cannot receive directly; cloud polling adds
+> up to `alert_interval` seconds of latency and requires the same camera
+> notifications/clips to be enabled in the Owlet app so the events exist in the
+> account feed. Diagnostics (`alerts.events_status`, `events_error`,
+> `events_count`, `recent_alerts`) show what the feed returned.
+
 ### Cloud sensors (per profile, `sensor.owlet_<name>_…`)
 
 * **Sleep (latest report)** — `Sleep grade`, `Total sleep`, `Night wakings`,
@@ -701,7 +784,15 @@ templates:
   follow the Owlet sleep graph states.
 * **Profile ids** come from the resource-style `name` field of the v2 profile
   payload (`accounts/{accountKey}/profiles/{profileId}`), as the app does.
-* **Rate limits.** The defaults (30 s live, 15 min cloud) are conservative.
+* **Camera alerts are polled, not pushed.** Owlet's push notifications use
+  Firebase Cloud Messaging (not receivable by Home Assistant), so the
+  integration polls the account event feed and clips instead: expect up to
+  `alert_interval` seconds of delay (default 30 s), and room-comfort alerts
+  only appear if Owlet's event feed returns those event types for your account.
+  Cry/sound/motion alerts also work from the clip list when clips are enabled.
+  Check diagnostics `alerts` if no alerts show up.
+* **Rate limits.** The defaults (30 s live, 30 s alerts, 15 min cloud) are
+  conservative.
   Two API calls per sock every 30 s plus about 6–9 calls per profile every
   15 min (including the clips list); streaming a clip in the frontend adds
   short-lived STS / Kinesis Video calls. Increase the intervals in the options
@@ -782,7 +873,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 134 tests
+pytest                                 # 145 tests
 ```
 
 Layout:
@@ -810,7 +901,7 @@ custom_components/owlet_connect/
   entity.py          device registry info
   diagnostics.py     redacted diagnostics
 scripts/owlet_cli.py standalone probe
-tests/               pytest suite (extract, api, aws, ayla, native, HA integration, CLI)
+tests/               pytest suite (extract, api, aws, ayla, native, audio/alerts, HA integration, CLI)
 ```
 
 Test notes:

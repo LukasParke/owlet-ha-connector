@@ -9,5 +9,5 @@ from typing import Final
 EXPECTED_HELPER_VERSION: Final = "0.9.4"
 # Release tag on this repository that carries the helper binaries and checksums.
 HELPER_RELEASE_TAG: Final = "helper-0.9.4"
-DEFAULT_ENABLE_AUDIO: Final = False
+DEFAULT_ENABLE_AUDIO: Final = True
 DEFAULT_EXPERIMENTAL_LOCAL_SENSORS: Final = True
