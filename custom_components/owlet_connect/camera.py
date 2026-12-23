@@ -126,6 +126,7 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
                 key: value
                 for key, value in profile.debug.items()
                 if key.startswith("clips")
+                and not key.endswith(("_payload", "_sample"))
             }
             if clip_status:
                 attrs["clips_status"] = clip_status

@@ -67,7 +67,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     session = async_get_clientsession(hass)
     client = OwletApiClient(
-        session, environment, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]
+        session,
+        environment,
+        entry.data[CONF_EMAIL],
+        entry.data[CONF_PASSWORD],
+        language=getattr(hass.config, "language", None),
     )
 
     # Validate the stored credentials / account before setting up platforms.

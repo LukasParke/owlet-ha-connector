@@ -12,6 +12,7 @@ from custom_components.owlet_connect.api import (
     OwletApiClient,
     OwletApiError,
     OwletAuthError,
+    _accept_language,
 )
 from custom_components.owlet_connect.const import ENVIRONMENTS, REGION_EU, REGION_PROD
 
@@ -369,3 +370,80 @@ async def test_account_clips_404_returns_empty(aioclient_mock, api_session):
     client = await _signed_in_client(aioclient_mock, api_session)
     aioclient_mock.get(ACCOUNT_CLIPS_URL, status=404, json={"message": "not found"})
     assert await client.async_get_account_clips() == []
+
+
+def test_accept_language_header_values():
+    assert _accept_language(None) == "en-US,en;q=0.9"
+    assert _accept_language("en") == "en-US,en;q=0.9"
+    assert _accept_language("nl") == "nl,en;q=0.9"
+    assert _accept_language("en_US") == "en-US,en;q=0.9"
+    assert _accept_language("pt-br") == "pt-BR,pt;q=0.9"
+    assert _accept_language("  ") == "en-US,en;q=0.9"
+
+
+async def test_requests_include_accept_language_header(aioclient_mock, api_session):
+    aioclient_mock.post(IDENTITY_RE, json=FIREBASE_SIGNIN)
+    aioclient_mock.get(ACCOUNT_URL, json=ACCOUNT)
+    client = _make_client(api_session)
+    await client.async_login()
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(ACCOUNT_URL, json=ACCOUNT)
+
+    await client.async_get_account()
+    [call] = _calls(aioclient_mock, "GET")
+    assert call[3]["Accept-Language"] == "en-US,en;q=0.9"
+    assert call[3]["Authorization"] == "Bearer firebase-id-token-1"
+
+    # A custom language (from Home Assistant's hass.config.language) is used.
+    aioclient_mock.clear_requests()
+    other = OwletApiClient(
+        api_session,
+        ENVIRONMENTS[REGION_PROD],
+        "test@example.com",
+        "secret",
+        language="nl",
+    )
+    aioclient_mock.post(IDENTITY_RE, json=FIREBASE_SIGNIN)
+    aioclient_mock.get(ACCOUNT_URL, json=ACCOUNT)
+    await other.async_login()
+    await other.async_get_account()
+    account_calls = _calls(aioclient_mock, "GET")
+    assert account_calls[0][3]["Accept-Language"] == "nl,en;q=0.9"
+
+
+async def test_empty_clips_payload_is_recorded_in_debug(aioclient_mock, api_session):
+    client = await _signed_in_client(aioclient_mock, api_session)
+    aioclient_mock.get(CLIPS_RE, json={"clips": []})
+    aioclient_mock.get(ACCOUNT_CLIPS_URL, json={"clips": []})
+
+    debug: dict = {}
+    items = await client.async_get_clips(
+        "profile-1",
+        time_zone="UTC",
+        start_date=date(2026, 12, 16),
+        end_date=date(2026, 12, 23),
+        debug=debug,
+    )
+    assert items == []
+    assert debug == {"clips_profile_payload": '{"clips": []}'}
+
+    debug = {}
+    assert await client.async_get_account_clips(debug=debug) == []
+    assert debug == {"clips_account_payload": '{"clips": []}'}
+
+
+async def test_unexpected_clips_payload_shape_is_recorded(aioclient_mock, api_session):
+    client = await _signed_in_client(aioclient_mock, api_session)
+    aioclient_mock.get(CLIPS_RE, json={"videoClips": [{"name": "x"}]})
+    debug: dict = {}
+    assert (
+        await client.async_get_clips(
+            "profile-1",
+            time_zone="UTC",
+            start_date=date(2026, 12, 16),
+            end_date=date(2026, 12, 23),
+            debug=debug,
+        )
+        == []
+    )
+    assert debug["clips_profile_payload"] == '{"videoClips": [{"name": "x"}]}'

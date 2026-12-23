@@ -248,12 +248,14 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
 
         async def _fetch(start_date: Any, end_date: Any, label: str) -> list[dict[str, Any]] | None:
             nonlocal any_ok
+            api_debug: dict[str, Any] = {}
             try:
                 items = await self.client.async_get_clips(
                     profile_id,
                     time_zone=time_zone,
                     start_date=start_date,
                     end_date=end_date,
+                    debug=api_debug,
                 )
             except OwletAuthError:
                 raise
@@ -262,6 +264,8 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 return None
             any_ok = True
             debug[label] = f"ok ({len(items)} clip(s))"
+            if label == "clips_profile":
+                debug.update(api_debug)
             return items
 
         start = today - timedelta(days=CLIP_LOOKBACK_DAYS - 1)
@@ -272,14 +276,18 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
 
         # The profile list failed or was empty: try the account-wide list.
         if not collected:
+            api_debug: dict[str, Any] = {}
             try:
-                account_raw = await self.client.async_get_account_clips()
+                account_raw = await self.client.async_get_account_clips(
+                    debug=api_debug
+                )
             except OwletAuthError:
                 raise
             except OwletApiError as err:
                 debug["clips_account"] = f"error {err}"
             else:
                 any_ok = True
+                debug.update(api_debug)
                 filtered = [
                     clip for clip in account_raw if self._clip_matches_profile(clip, profile_id)
                 ]
@@ -289,6 +297,16 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
                 if filtered:
                     collected.extend(filtered)
                     sources.append("account")
+                elif account_raw:
+                    # Clips exist on the account but the profile filter removed
+                    # them: record the profile fields so a mismatch is visible.
+                    debug["clips_account_profiles"] = sorted(
+                        {
+                            str(clip.get("profile"))
+                            for clip in account_raw
+                            if clip.get("profile") is not None
+                        }
+                    )[:10]
 
         # Still nothing: some accounts reject multi-day ranges, so query day
         # by day starting with today, exactly like the app's clip history.

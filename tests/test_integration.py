@@ -1050,6 +1050,9 @@ async def test_insights_sends_enum_temperature_unit_and_retries_reduced(
     assert len(insights_calls) == 2
     first_query = dict(insights_calls[0][1].query)
     second_query = dict(insights_calls[1][1].query)
+    # The API rejects requests without Accept-Language.
+    assert insights_calls[0][3]["Accept-Language"] == "en-US,en;q=0.9"
+    assert insights_calls[1][3]["Accept-Language"] == "en-US,en;q=0.9"
     # The API expects the enum name (CELSIUS / FAHRENHEIT), never C / F.
     expected_unit = (
         "CELSIUS"
@@ -1174,3 +1177,40 @@ async def test_camera_exposes_clip_status_when_no_clips(
     assert state.attributes["clips_status"]["clips_today"] == "ok (0 clip(s))"
     # Clip sensors still exist (clips group is present) but are unknown.
     assert hass.states.get("sensor.owlet_emma_latest_camera_clip").state == "unknown"
+
+    # The exact empty clip bodies are captured for diagnostics (but kept out
+    # of the compact camera state attributes).
+    profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
+    assert profile.debug["clips_profile_payload"] == '{"clips": []}'
+    assert profile.debug["clips_account_payload"] == '{"clips": []}'
+    assert "clips_profile_payload" not in state.attributes["clips_status"]
+    assert "clips_account_payload" not in state.attributes["clips_status"]
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    diag_profile = diagnostics["cloud"]["profiles"][0]
+    assert diag_profile["debug"]["clips_profile_payload"] == '{"clips": []}'
+    assert diag_profile["debug"]["clips_account_payload"] == '{"clips": []}'
+
+
+async def test_account_clips_for_other_profile_are_recorded(
+    hass: HomeAssistant, aioclient_mock
+):
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    other = {
+        **CLIPS[0],
+        "name": "accounts/acct-key-1/profiles/other/clips/clip-x",
+        "profile": "accounts/acct-key-1/profiles/other",
+    }
+    _register_cloud_manual(aioclient_mock, clips=[])
+    aioclient_mock.get(ACCOUNT_CLIPS_URL, json={"clips": [other]})
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    profile = entry.runtime_data.cloud.data.profile_data["profile-1"]
+    assert profile.clips == []
+    assert profile.debug["clips_account"] == "ok (1 total, 0 for profile)"
+    assert profile.debug["clips_account_profiles"] == [
+        "accounts/acct-key-1/profiles/other"
+    ]

@@ -85,7 +85,13 @@ class OwletConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Validate credentials. Returns an error key or None on success."""
         environment = ENVIRONMENTS[region]
         session = async_get_clientsession(self.hass)
-        client = OwletApiClient(session, environment, email, password)
+        client = OwletApiClient(
+            session,
+            environment,
+            email,
+            password,
+            language=getattr(self.hass.config, "language", None),
+        )
         try:
             await client.async_login()
             await client.async_get_account()

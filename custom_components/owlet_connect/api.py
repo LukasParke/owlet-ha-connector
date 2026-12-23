@@ -140,6 +140,36 @@ def _temperature_unit_param(value: str) -> str:
     return "CELSIUS" if text.startswith("C") else "FAHRENHEIT"
 
 
+def _accept_language(language: str | None) -> str:
+    """Build the Accept-Language header the Owlet REST API expects.
+
+    The API rejects requests without it (HTTP 400 "Missing header parameter
+    'Accept-Language'"). The Dream app sends a q-weighted list of the device
+    locales, e.g. ``en-US,en;q=0.9``.
+    """
+    raw = str(language or "en").strip().replace("_", "-")
+    if not raw:
+        raw = "en"
+    parts = [part for part in raw.split("-") if part]
+    if not parts:
+        return "en-US,en;q=0.9"
+    base = parts[0]
+    if len(parts) > 1:
+        return f"{base}-{parts[1].upper()},{base};q=0.9"
+    if base.lower() == "en":
+        return "en-US,en;q=0.9"
+    return f"{base},en;q=0.9"
+
+
+def _payload_preview(payload: Any, limit: int = 1500) -> str:
+    """Compact string preview of a raw API payload for diagnostics."""
+    try:
+        text = json.dumps(payload, default=str)
+    except (TypeError, ValueError):
+        text = repr(payload)
+    return text if len(text) <= limit else text[:limit] + "...(truncated)"
+
+
 def _as_list(payload: Any, key: str) -> list[Any]:
     if isinstance(payload, list):
         return payload
@@ -159,6 +189,8 @@ class OwletApiClient:
         environment: OwletEnvironment,
         email: str,
         password: str,
+        *,
+        language: str | None = None,
     ) -> None:
         self._session = session
         self._env = environment
@@ -167,6 +199,7 @@ class OwletApiClient:
         self._tokens: _Tokens | None = None
         self._auth_lock = asyncio.Lock()
         self._rest_base = f"https://accounts{environment.rest_suffix}.owletdata.com/"
+        self._accept_language = _accept_language(language)
 
     # ------------------------------------------------------------------
     # Properties
@@ -306,6 +339,7 @@ class OwletApiClient:
             headers = {
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
+                "Accept-Language": self._accept_language,
             }
             try:
                 async with self._session.request(
@@ -458,6 +492,7 @@ class OwletApiClient:
         time_zone: str,
         start_date: date,
         end_date: date,
+        debug: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """GET v2/accounts/{accountId}/profiles/{profileId}/clips."""
         params = {
@@ -470,14 +505,24 @@ class OwletApiClient:
             f"v2/accounts/{self.uid}/profiles/{profile_id}/clips",
             params=params,
         )
-        return [c for c in _as_list(payload, "clips") if isinstance(c, dict)]
+        items = [c for c in _as_list(payload, "clips") if isinstance(c, dict)]
+        if not items and debug is not None:
+            # Keep the exact body when the list parses as empty, so unexpected
+            # response shapes can be spotted in diagnostics.
+            debug["clips_profile_payload"] = _payload_preview(payload)
+        return items
 
-    async def async_get_account_clips(self) -> list[dict[str, Any]]:
+    async def async_get_account_clips(
+        self, debug: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
         """GET v2/accounts/{accountId}/clips (all clips of the account)."""
         payload = await self._request(
             "GET", f"v2/accounts/{self.uid}/clips", expect_404=[]
         )
-        return [c for c in _as_list(payload, "clips") if isinstance(c, dict)]
+        items = [c for c in _as_list(payload, "clips") if isinstance(c, dict)]
+        if not items and debug is not None:
+            debug["clips_account_payload"] = _payload_preview(payload)
+        return items
 
     async def async_get_morning_report(
         self, profile_id: str, day: date

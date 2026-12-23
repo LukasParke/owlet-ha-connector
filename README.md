@@ -121,7 +121,12 @@ POST https://securetoken.googleapis.com/v1/token?key=<firebase_api_key>
 ```
 
 The Firebase `idToken` is sent as `Authorization: Bearer <idToken>` to every
-Owlet REST call. Every Owlet account id equals the Firebase UID.
+Owlet REST call, together with `Accept: application/json` and an
+`Accept-Language` header (built from Home Assistant's configured language, e.g.
+`en-US,en;q=0.9`; the Dream app sends a q-weighted list of the device locales).
+The insights endpoint rejects requests that omit `Accept-Language`
+(`HTTP 400: Missing header parameter 'Accept-Language'`), which is fixed in
+v0.3.2. Every Owlet account id equals the Firebase UID.
 
 ### 2. Owlet cloud REST (per profile)
 
@@ -156,11 +161,15 @@ detected from the account's services (`serviceType: SERVICE_TYPE_CAMERA`,
 `deviceType: DEVICE_TYPE_CAMERA` / `DEVICE_TYPE_CAMERA2` / `DEVICE_TYPE_CAMERA3`)
 or from a `cameraSummary` / `cryReport` in `insights`.
 
-> **Important:** `temperatureUnit` must be the enum name `FAHRENHEIT` or
-> `CELSIUS` (that is what the Dream app sends). Sending `F` / `C` makes the
-> insights endpoint reject the request, which leaves every cloud sensor
-> `unknown` (fixed in v0.3.1). `morningReportDates` is sent as `false`, like
-> the app.
+> **Important API requirements** (both fixed after real-account diagnostics):
+>
+> * `temperatureUnit` must be the enum name `FAHRENHEIT` or `CELSIUS` (that is
+>   what the Dream app sends). Sending `F` / `C` makes the insights endpoint
+>   reject the request, which leaves every cloud sensor `unknown` (fixed in
+>   v0.3.1). `morningReportDates` is sent as `false`, like the app.
+> * `Accept-Language` is a required header on the Owlet REST API (see
+>   Authentication above); without it insights returns `400 Missing header
+>   parameter 'Accept-Language'` (fixed in v0.3.2).
 
 Clips are fetched in this order, matching the app's behaviour:
 
@@ -482,6 +491,10 @@ metrics. For troubleshooting it also includes:
   `clips_raw_count`).
 * per-profile `raw_insights` and `raw_clips` — the raw API payloads (child
   names and camera data included; review before sharing publicly).
+* `clips_profile_payload` / `clips_account_payload` — the exact response body
+  when a clips endpoint returns something that parses as an empty list (so an
+  unexpected JSON shape is visible); `clips_account_profiles` when the
+  account-wide list has clips but none belong to this profile.
 
 If room-environment or clip sensors are missing/unknown, these fields show
 whether the API returned `cameraSummary` in `insights`, whether clips exist,
@@ -498,7 +511,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 87 tests
+pytest                                 # 92 tests
 ```
 
 Layout:
