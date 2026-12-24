@@ -74,8 +74,10 @@
   detected (sustained loud-noise heuristic) and Room comfort alerts without
   relying on Owlet's cloud detection; Motion and additional cloud events still
   come from the Owlet events feed/clips/cry report. The Comfort level sensor
-  rates the room as Ideal/Safe/Too hot/Too cold/Too humid/Too dry/Too
-  bright/Too noisy from the same data. Diagnostics show both sources under
+  rates comfort from all four metrics (Ideal / Good with off-ideal labels / Too
+  hot/Too cold/Too humid/Too dry/Too bright/Too noisy), while safety is a
+  separate temperature/humidity-only flag (`safe`, `safety_status`,
+  `safety_issues`); brightness and noise never affect safety. Diagnostics show both sources under
   `alerts.live_detection` and `alerts.events_*`; if Cry detected seems
   insensitive, check `profiles.<id>.noise` (`peak_level_db`, `loud_samples`,
   `threshold_db`) and lower the sound threshold on the Alerts & live

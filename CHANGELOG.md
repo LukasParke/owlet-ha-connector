@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.1]
+- **Comfort and safety are now independent evaluations.** The Comfort level sensor state describes comfort only, while safety is reported separately through `safe`, `safety_status`, `safety_issues`, `safety_issue_labels` and `safety_summary`.
+  - Comfort uses all camera environment metrics: state is `Ideal` when temperature/humidity and every other measured metric are within ideal sleep guidance, otherwise it names what is off (for example `Cooler than ideal, Brighter than ideal`, `Too bright, Too noisy`, `Too hot, Too dry, Too bright, Too noisy`). `rating` is `ideal`, `good` or `uncomfortable` (no `safe` value); `issues` lists comfort-limit excursions including brightness/noise, `advisories` lists milder out-of-ideal deviations.
+  - Safety uses temperature and humidity only against the safe limits: `safe` is `true`/`false`/`null` and `safety_status` is `safe`/`unsafe`/`unknown`. Brightness and noise never affect safety, so a bright or noisy room (lights on, baby crying) can be `uncomfortable` for comfort while still `safe`; temperature/humidity outside the safe limits make safety `unsafe`.
+  - Options descriptions and docs updated to match the decoupled model; the brightness option is now labelled **Comfort brightness maximum**.
+
 ## [0.10.0]
 - **Comfort level rating** (`sensor.owlet_<name>_comfort_level`): combines live room temperature, humidity, brightness (illuminance) and noise (with cloud daily averages filling any missing live values) into an explicit rating:
   - `Ideal` (68–72 °F / 20–22 °C, 40–60 % RH, ≤10 lx, ≤45 dB), `Safe` with advisories when outside ideal sleep guidance but inside the safe limits, or `Too hot` / `Too cold` / `Too humid` / `Too dry` / `Too bright` / `Too noisy` (combined with `, `) when outside safe limits.

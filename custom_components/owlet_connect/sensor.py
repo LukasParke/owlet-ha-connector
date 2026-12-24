@@ -30,9 +30,12 @@ from .bridge import OwletBridgeCoordinator
 from .comfort import (
     ComfortResult,
     ComfortSettings,
+    SafetyResult,
     comfort_attributes,
     comfort_settings_from_entry,
     evaluate_comfort,
+    evaluate_safety,
+    safety_attributes,
 )
 from .coordinator import (
     OwletAylaCoordinator,
@@ -502,34 +505,43 @@ class OwletComfortSensor(
             return cloud_values, "owlet_cloud", None
         return {}, None, None
 
-    def _evaluate(self) -> tuple[ComfortResult, str | None, datetime | None]:
+    def _evaluate(
+        self,
+    ) -> tuple[ComfortResult, SafetyResult, str | None, datetime | None]:
         values, source, updated = self._collect()
-        result = evaluate_comfort(
+        unit = self._temperature_unit()
+        comfort = evaluate_comfort(
             **values,
             settings=self._settings,
-            temperature_unit=self._temperature_unit(),
-            source=source,
+            temperature_unit=unit,
         )
-        return result, source, updated
+        safety = evaluate_safety(
+            temperature_c=values.get("temperature_c"),
+            humidity=values.get("humidity"),
+            settings=self._settings,
+            temperature_unit=unit,
+        )
+        return comfort, safety, source, updated
 
     @property
     def native_value(self) -> str | None:
-        result, _source, _updated = self._evaluate()
-        return result.state
+        comfort, _safety, _source, _updated = self._evaluate()
+        return comfort.state
 
     @property
     def icon(self) -> str:
-        result, _source, _updated = self._evaluate()
+        comfort, _safety, _source, _updated = self._evaluate()
         return {
             "ideal": "mdi:emotion-happy-outline",
-            "safe": "mdi:emotion-neutral-outline",
+            "good": "mdi:emotion-neutral-outline",
             "uncomfortable": "mdi:thermometer-alert",
-        }.get(result.rating, "mdi:home-thermometer-outline")
+        }.get(comfort.rating, "mdi:home-thermometer-outline")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        result, source, updated = self._evaluate()
-        attrs = comfort_attributes(result)
+        comfort, safety, source, updated = self._evaluate()
+        attrs = comfort_attributes(comfort)
+        attrs.update(safety_attributes(safety))
         if source is not None:
             attrs["source"] = source
         if updated is not None:

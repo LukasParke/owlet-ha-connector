@@ -196,6 +196,11 @@ async def test_comfort_level_sensor_rates_live_and_cloud_environment(
     assert state.state == "Ideal"
     assert state.attributes["rating"] == "ideal"
     assert state.attributes["safe"] is True
+    assert state.attributes["safety_status"] == "safe"
+    assert state.attributes["safety_issues"] == []
+    assert state.attributes["safety_summary"].startswith(
+        "Safe: temperature and humidity are within safe limits"
+    )
     assert state.attributes["source"] == "owlet_cloud"
     assert state.attributes["temperature_c"] == 21.7
     assert "brightness_lx" not in state.attributes
@@ -216,14 +221,18 @@ async def test_comfort_level_sensor_rates_live_and_cloud_environment(
     assert state.attributes["brightness_lx"] == 5.0
     assert state.attributes["noise_db"] == 35.0
 
-    # Safe but outside the ideal sleep guidance (cooler + drier than ideal).
+    # Mildly off ideal (cooler/drier/brighter/louder) is Good, still safe.
     _feed(manager, T0 + timedelta(seconds=2), sound=48, temp=18, humidity=30,
           illuminance=20)
     await hass.async_block_till_done()
     state = hass.states.get(entity_id)
-    assert state.state == "Safe"
-    assert state.attributes["rating"] == "safe"
+    assert state.state == (
+        "Cooler than ideal, Drier than ideal, Brighter than ideal, "
+        "Louder than ideal"
+    )
+    assert state.attributes["rating"] == "good"
     assert state.attributes["safe"] is True
+    assert state.attributes["safety_status"] == "safe"
     assert state.attributes["temperature_status"] == "cooler_than_ideal"
     assert state.attributes["humidity_status"] == "drier_than_ideal"
     assert state.attributes["brightness_status"] == "brighter_than_ideal"
@@ -231,20 +240,41 @@ async def test_comfort_level_sensor_rates_live_and_cloud_environment(
     assert len(state.attributes["advisories"]) == 4
     assert state.attributes["issues"] == []
 
-    # Outside safe limits: one combined, explicit rating with safe=False.
-    _feed(manager, T0 + timedelta(seconds=4), sound=65, temp=28, humidity=20,
+    # Bright/noisy is uncomfortable (comfort) but still safe: decoupled.
+    _feed(manager, T0 + timedelta(seconds=4), sound=65, temp=21, humidity=50,
+          illuminance=200)
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "Too bright, Too noisy"
+    assert state.attributes["rating"] == "uncomfortable"
+    assert state.attributes["safe"] is True
+    assert state.attributes["safety_status"] == "safe"
+    assert state.attributes["safety_issues"] == []
+    assert state.attributes["issues"] == ["too_bright", "too_noisy"]
+    assert state.attributes["brightness_status"] == "too_bright"
+    assert state.attributes["noise_status"] == "too_noisy"
+    assert state.attributes["advisories"] == []
+
+    # Outside safe temperature/humidity limits: safety becomes unsafe while
+    # the comfort state still names every comfort issue.
+    _feed(manager, T0 + timedelta(seconds=6), sound=65, temp=28, humidity=20,
           illuminance=200)
     await hass.async_block_till_done()
     state = hass.states.get(entity_id)
     assert state.state == "Too hot, Too dry, Too bright, Too noisy"
     assert state.attributes["rating"] == "uncomfortable"
     assert state.attributes["safe"] is False
+    assert state.attributes["safety_status"] == "unsafe"
+    assert state.attributes["safety_issues"] == ["too_hot", "too_dry"]
+    assert state.attributes["safety_issue_labels"] == ["Too hot", "Too dry"]
     assert state.attributes["issues"] == [
         "too_hot",
         "too_dry",
         "too_bright",
         "too_noisy",
     ]
+    assert state.attributes["brightness_status"] == "too_bright"
+    assert state.attributes["noise_status"] == "too_noisy"
     assert state.attributes["summary"].startswith("Uncomfortable: ")
     assert state.attributes["noise_db"] == 65.0
     assert state.attributes["brightness_lx"] == 200.0

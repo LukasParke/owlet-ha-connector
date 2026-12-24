@@ -157,33 +157,53 @@ recorded in diagnostics under `alerts.live_detection`
 
 Every camera profile with environment data gets a **Comfort level** sensor that
 combines live temperature, humidity, brightness and noise with cloud daily
-averages as fallback (live values win per metric). Its state is one of:
+averages as fallback (live values win per metric). **Comfort and safety are
+evaluated independently:**
+
+**Comfort** uses all four environmental metrics (ideal sleep guidance:
+68–72 °F / 20–22 °C, 40–60 % RH, ≤10 lx, ≤45 dB; comfort limits: 61–79 °F /
+16–26 °C, 25–70 % RH, ≤50 lx, ≤50 dB):
 
 * `Ideal` — temperature and humidity measured and within the ideal sleep
-  guidance (default 68–72 °F / 20–22 °C, 40–60 % RH), and every other measured
-  metric within its ideal guidance (≤10 lx, ≤45 dB).
-* `Safe` — inside the configured safe limits but outside the ideal range, or
-  missing one of the core temperature/humidity readings. The `advisories`
-  attribute explains what is cooler/warmer/drier/more humid/brighter/louder
-  than ideal.
-* `Too hot`, `Too cold`, `Too humid`, `Too dry`, `Too bright`, `Too noisy` —
-  outside the configured safe limits; multiple issues are combined with `, `
-  (for example `Too hot, Too dry, Too bright, Too noisy`). `safe` is `false`.
+  guidance, and every other measured metric within its ideal guidance.
+* Labels naming what is off ideal, combined with `, ` when several apply:
+  `Cooler than ideal`, `Warmer than ideal`, `Drier than ideal`,
+  `More humid than ideal`, `Brighter than ideal`, `Louder than ideal` (mild
+  deviations — `rating` is `good`), or `Too hot`, `Too cold`, `Too humid`,
+  `Too dry`, `Too bright`, `Too noisy` (outside the comfort limits — `rating`
+  is `uncomfortable`). Missing core readings without deviations show `Good`.
+* Attributes: `rating` (`ideal`/`good`/`uncomfortable`), `issues` and
+  `issue_labels` (comfort-limit excursions, including too bright/noisy),
+  `advisories` (milder out-of-ideal deviations), `summary`, per-metric
+  statuses (`temperature_status`, `humidity_status`, `brightness_status`,
+  `noise_status`), readings (`temperature`, `temperature_c`, `temperature_f`,
+  `temperature_unit`, `humidity`, `brightness_lx`, `noise_db`,
+  `wifi_signal_dbm`), ideal/safe ranges and limits, `source`
+  (`camera_live_stream` or `owlet_cloud`) and `updated`.
 
-Attributes include `rating` (`ideal`/`safe`/`uncomfortable`), `safe`,
-`issues` and `issue_labels`, `advisories`, a human-readable `summary`,
-per-metric statuses (`temperature_status`, `humidity_status`,
-`brightness_status`, `noise_status`), the readings (`temperature`,
-`temperature_c`, `temperature_f`, `temperature_unit`, `humidity`,
-`brightness_lx`, `noise_db`, `wifi_signal_dbm`), ideal/safe ranges and limits,
-plus `source` (`camera_live_stream` or `owlet_cloud`) and `updated`.
+**Safety** is a separate, temperature/humidity-only evaluation against the safe
+limits (61–79 °F / 16–26 °C, 25–70 % RH). It never depends on the comfort state
+or rating, and brightness/noise never affect it:
 
-Safe and ideal thresholds are editable on the **Alerts & live detections**
-options page. Temperature fields follow Home Assistant's configured unit (°F or
-°C) while values are stored canonically in °C; defaults are 61–79 °F
-(16–26 °C) safe, 68–72 °F (20–22 °C) ideal, 25–70 % RH safe, 40–60 % RH ideal,
-50 lx safe brightness (10 lx ideal) and the live sound threshold (50 dB safe,
-45 dB ideal).
+* `safe`: `true` when measured temperature/humidity are within the safe
+  limits, `false` when either is outside them, `null` when neither has been
+  measured yet.
+* `safety_status`: `safe` / `unsafe` / `unknown`.
+* `safety_issues` / `safety_issue_labels`: `too_hot`, `too_cold`, `too_humid`,
+  `too_dry` and their labels.
+* `safety_summary`: human-readable explanation with the limits/readings.
+
+So a bright or noisy room (lights on, baby crying) can be `uncomfortable` for
+comfort while still `safe`; temperature/humidity outside the safe limits make
+safety `unsafe`. The separate `Room comfort alert` binary sensor still fires
+`illuminance_high` when brightness crosses the comfort brightness limit.
+
+Thresholds are editable on the **Alerts & live detections** options page.
+Temperature fields follow Home Assistant's configured unit (°F or °C) while
+values are stored canonically in °C; defaults are 61–79 °F (16–26 °C)
+safe/comfort limits, 68–72 °F (20–22 °C) ideal, 25–70 % RH safe/comfort
+limits, 40–60 % RH ideal, 50 lx comfort brightness (10 lx ideal) and the live
+sound threshold (50 dB comfort noise limit, 45 dB ideal).
 
 #### Owlet cloud sources (still merged as fallback)
 

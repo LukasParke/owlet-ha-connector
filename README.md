@@ -46,7 +46,7 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 | Camera clips (Owlet clip list + AWS Kinesis Video, with the cloud poll) | Latest recorded clip per camera as the **camera entity fallback** (HLS stream + still image decoded from the MP4), clip sensors (latest clip start/event, 7-day clip count), clip count/event/name/stream attributes, cry events with clip references |
 | **Native live video** (embedded TUTK runtime, default enabled) | **Live H.264 video with AAC audio in the camera entity** (loopback MPEG-TS source for HA stream; audio on by default), live JPEG snapshots, an **audio-only stream** (loopback `/owlet-cam.aac`, authenticated HA URL + media source), runtime status + probe diagnostics, and optional live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal; native Home Assistant device classes/units, Wi-Fi as diagnostic) emitted by the camera during the stream session |
 | **Camera alerts** (deterministic live detection + cloud polling) | Home Assistant **binary sensors**: `Cry detected`, `Sound detected`, `Motion detected`, `Room comfort alert` — `off`/`on` with auto-clear and `recent_detections`. Sound/cry-like and room-comfort detections (temperature, humidity, brightness, noise) come from deterministic live detectors (enabled by default, ~2 s samples, tunable thresholds); motion and extra cry/sound events are merged from Owlet's event feed, recorded clips and cry report. Each alert also fires an `owlet_connect_alert` bus event. |
-| **Comfort level** sensor (per camera profile) | Continuous, human-readable room rating from all camera environment data (live temperature, humidity, brightness and noise; cloud daily averages fill gaps): `Ideal`, `Safe` (with advisories like hotter/cooler/drier/more humid/brighter/louder than ideal), or `Too hot, Too cold, Too humid, Too dry, Too bright, Too noisy` — plus `rating`, `safe`, `issues`, `advisories`, `summary`, per-metric statuses and ideal/safe ranges in your HA unit. Sane defaults (61–79 °F / 16–26 °C safe, 68–72 °F ideal, 40–60 % RH ideal, ≤50 lx, ≤50 dB) with optional overrides. |
+| **Comfort level** sensor (per camera profile) | Continuous room **comfort** rating from all camera environment data (live temperature, humidity, brightness and noise; cloud daily averages fill gaps): `Ideal`, good-but-off-ideal labels (`Cooler than ideal`, `Brighter than ideal`, `Louder than ideal`, …), or combined comfort issues (`Too hot`, `Too cold`, `Too humid`, `Too dry`, `Too bright`, `Too noisy`) with `rating` (`ideal`/`good`/`uncomfortable`), `issues`, `advisories`, per-metric statuses and ranges in your HA unit. **Safety is separate and temperature/humidity-only**: `safe` (`true`/`false`/`null`), `safety_status` (`safe`/`unsafe`/`unknown`), `safety_issues` and `safety_summary`; brightness/noise never affect safety. Sane defaults (safe/comfort limits 61–79 °F / 16–26 °C, 25–70 % RH, ≤50 lx, ≤50 dB; ideal 68–72 °F / 20–22 °C, 40–60 % RH, ≤10 lx, ≤45 dB) with optional overrides. |
 | Optional Owlet-To-Rtsp bridge (default 10 s live-sensor poll) | Live RTSP stream + bridge live JPEG snapshots + live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal) — alternative/fallback when not using the embedded runtime |
 | Ayla cloud (live, default every 30 s) | Oxygen saturation, heart rate, 10-minute oxygen average, skin temperature (°C), perfusion index, sleep state (enum), body position, sock battery, battery time remaining, last reading time, base-station state, charging/connection status, Bluetooth RSSI, alarm thresholds/masks; binary sensors for connectivity, awake, base-station power and the sock's alarm bit field; a **Base station** on/off switch |
 
@@ -231,7 +231,7 @@ custom_components/owlet_connect/
   sensor_specs.py    declarative sensor specs (units, classes, precision, attributes)
   binary_sensor.py   sock/cloud/detection binary sensors (alerts with auto-clear)
   alerts.py          camera alert coordinator (live detections + cloud events)
-  comfort.py         deterministic Ideal/Safe/Too hot/Too cold/… comfort rating
+  comfort.py         deterministic decoupled comfort rating + safety evaluation
   live_detection.py  deterministic live noise/cry-heuristic/room-comfort detectors
   audio.py           authenticated audio-only HTTP proxy for native camera audio
   media_source.py    "Owlet Connect" audio-only media source
@@ -250,7 +250,7 @@ custom_components/owlet_connect/
   diagnostics.py     redacted diagnostics
 scripts/owlet_cli.py standalone probe
 tests/               pytest suite (extract, specs, detectors, api, aws, ayla, native
-                     runtime, audio, alerts, live detections, comfort rating, split HA integration domains, CLI); 256 tests
+                     runtime, audio, alerts, live detections, comfort/safety evaluation, split HA integration domains, CLI); 257 tests
 docs/                entities, architecture, native runtime, troubleshooting
 ```
 

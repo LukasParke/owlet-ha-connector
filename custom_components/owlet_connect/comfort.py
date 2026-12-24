@@ -1,19 +1,23 @@
-"""Deterministic room-comfort rating from live camera environment data.
+"""Deterministic room-comfort and safety evaluation from live camera data.
 
-Combines live room temperature, humidity, brightness (illuminance) and noise
-into a human-readable rating:
+Comfort and safety are evaluated independently:
 
-* ``Ideal`` — within the ideal sleep range (68–72 °F / 20–22 °C, 40–60 % RH,
-  dark and quiet),
-* ``Safe`` — within the configured safe limits but outside the ideal range
-  (advisories explain what is cooler/warmer/drier/more humid/brighter/louder),
-* ``Too hot`` / ``Too cold`` / ``Too humid`` / ``Too dry`` / ``Too bright`` /
-  ``Too noisy`` (combinations joined with ``", "``) — outside the configured
-  safe limits. The ``safe`` attribute is then ``False``.
+* **Comfort** considers every environmental measurement (temperature,
+  humidity, brightness/illuminance and noise). ``Ideal`` means temperature,
+  humidity and every other measured metric are within the ideal sleep guidance.
+  Anything off ideal is named in the state (for example
+  ``Cooler than ideal, Too bright`` or ``Too hot, Too dry``), rated ``ideal`` /
+  ``good`` / ``uncomfortable``. Excursions outside the configured comfort
+  limits are comfort issues; smaller deviations from the ideal ranges are
+  advisories.
+* **Safety** considers temperature and humidity only, against the configured
+  safe limits. ``safe`` is ``True`` when the measured readings are within those
+  limits, ``False`` when any is outside, and ``None`` when neither has been
+  measured yet (``safety_status`` is ``safe`` / ``unsafe`` / ``unknown``).
+  Brightness and noise never affect safety.
 
-Safe and ideal thresholds default to sane clinical/consumer safe-sleep
-guidance and can be overridden in the integration options; values are stored
-in °C and formatted in the configured Home Assistant temperature unit.
+Values are stored in °C and formatted in the configured Home Assistant
+temperature unit.
 """
 
 from __future__ import annotations
@@ -62,7 +66,7 @@ IDEAL_NOISE_MAX_DB = 45.0
 
 @dataclass(frozen=True, slots=True)
 class ComfortSettings:
-    """Configured safe limits plus fixed ideal sleep guidance."""
+    """Configured comfort/safety limits plus ideal sleep guidance."""
 
     temperature_min_c: float = 16.0
     temperature_max_c: float = 26.0
@@ -80,11 +84,10 @@ class ComfortSettings:
 
 @dataclass(frozen=True, slots=True)
 class ComfortResult:
-    """Evaluated comfort state."""
+    """Comfort-only evaluation (independent from safety)."""
 
     state: str | None
-    rating: str  # "unknown" | "ideal" | "safe" | "uncomfortable"
-    safe: bool | None
+    rating: str  # "unknown" | "ideal" | "good" | "uncomfortable"
     issues: tuple[str, ...]
     issue_labels: tuple[str, ...]
     advisories: tuple[str, ...]
@@ -101,6 +104,17 @@ class ComfortResult:
     noise_db: float | None
     wifi_signal_dbm: float | None
     settings: ComfortSettings
+
+
+@dataclass(frozen=True, slots=True)
+class SafetyResult:
+    """Safety-only evaluation (temperature and humidity, independent from comfort)."""
+
+    status: str  # "safe" | "unsafe" | "unknown"
+    safe: bool | None
+    issues: tuple[str, ...]
+    issue_labels: tuple[str, ...]
+    summary: str
 
 
 def _c_to_f(celsius: float) -> float:
@@ -162,14 +176,18 @@ def evaluate_comfort(
     wifi_signal_dbm: float | None = None,
     settings: ComfortSettings | None = None,
     temperature_unit: str = "°C",
-    source: str | None = None,
 ) -> ComfortResult:
-    """Evaluate room comfort from live or cloud environment measurements."""
+    """Evaluate room comfort from live or cloud environment measurements.
+
+    Comfort is independent from safety: brightness and noise can make the room
+    less comfortable without affecting :func:`evaluate_safety`.
+    """
     cfg = settings or ComfortSettings()
     unit = "°F" if _is_fahrenheit(temperature_unit) else "°C"
 
     issues: list[_Issue] = []
     advisories: list[str] = []
+    deviation_labels: list[str] = []
 
     temperature_status: str | None = None
     temperature_display: float | None = None
@@ -180,36 +198,38 @@ def evaluate_comfort(
         ideal_text = format_temperature_range(
             cfg.ideal_temperature_min_c, cfg.ideal_temperature_max_c, unit
         )
-        safe_text = format_temperature_range(
+        limit_text = format_temperature_range(
             cfg.temperature_min_c, cfg.temperature_max_c, unit
         )
         if temp < cfg.temperature_min_c:
             temperature_status = "too_cold"
-            issues.append(
-                _Issue(
-                    "too_cold",
-                    "Too cold",
-                    f"{temp_text} is below the safe minimum ({safe_text})",
-                )
+            issue = _Issue(
+                "too_cold",
+                "Too cold",
+                f"{temp_text} is below the safe minimum ({limit_text})",
             )
+            issues.append(issue)
+            deviation_labels.append(issue.label)
         elif temp > cfg.temperature_max_c:
             temperature_status = "too_hot"
-            issues.append(
-                _Issue(
-                    "too_hot",
-                    "Too hot",
-                    f"{temp_text} is above the safe maximum ({safe_text})",
-                )
+            issue = _Issue(
+                "too_hot",
+                "Too hot",
+                f"{temp_text} is above the safe maximum ({limit_text})",
             )
+            issues.append(issue)
+            deviation_labels.append(issue.label)
         elif temp < cfg.ideal_temperature_min_c:
             temperature_status = "cooler_than_ideal"
+            deviation_labels.append("Cooler than ideal")
             advisories.append(
-                f"Cooler than ideal ({ideal_text}); {temp_text} is still safe"
+                f"cooler than ideal ({ideal_text}); {temp_text} is still comfortable"
             )
         elif temp > cfg.ideal_temperature_max_c:
             temperature_status = "warmer_than_ideal"
+            deviation_labels.append("Warmer than ideal")
             advisories.append(
-                f"Warmer than ideal ({ideal_text}); {temp_text} is still safe"
+                f"warmer than ideal ({ideal_text}); {temp_text} is still comfortable"
             )
         else:
             temperature_status = "ideal"
@@ -221,37 +241,39 @@ def evaluate_comfort(
         humidity_text = f"{_format_number(humidity_value, 1)}%"
         if humidity_value < cfg.humidity_min:
             humidity_status = "too_dry"
-            issues.append(
-                _Issue(
-                    "too_dry",
-                    "Too dry",
-                    f"{humidity_text} is below the safe minimum "
-                    f"({_format_number(cfg.humidity_min)}%)",
-                )
+            issue = _Issue(
+                "too_dry",
+                "Too dry",
+                f"{humidity_text} is below the safe minimum "
+                f"({_format_number(cfg.humidity_min)}%)",
             )
+            issues.append(issue)
+            deviation_labels.append(issue.label)
         elif humidity_value > cfg.humidity_max:
             humidity_status = "too_humid"
-            issues.append(
-                _Issue(
-                    "too_humid",
-                    "Too humid",
-                    f"{humidity_text} is above the safe maximum "
-                    f"({_format_number(cfg.humidity_max)}%)",
-                )
+            issue = _Issue(
+                "too_humid",
+                "Too humid",
+                f"{humidity_text} is above the safe maximum "
+                f"({_format_number(cfg.humidity_max)}%)",
             )
+            issues.append(issue)
+            deviation_labels.append(issue.label)
         elif humidity_value < cfg.ideal_humidity_min:
             humidity_status = "drier_than_ideal"
+            deviation_labels.append("Drier than ideal")
             advisories.append(
-                f"Drier than ideal ({_format_number(cfg.ideal_humidity_min)}–"
+                f"drier than ideal ({_format_number(cfg.ideal_humidity_min)}–"
                 f"{_format_number(cfg.ideal_humidity_max)}%); "
-                f"{humidity_text} is still safe"
+                f"{humidity_text} is still comfortable"
             )
         elif humidity_value > cfg.ideal_humidity_max:
             humidity_status = "more_humid_than_ideal"
+            deviation_labels.append("More humid than ideal")
             advisories.append(
-                f"More humid than ideal ({_format_number(cfg.ideal_humidity_min)}–"
+                f"more humid than ideal ({_format_number(cfg.ideal_humidity_min)}–"
                 f"{_format_number(cfg.ideal_humidity_max)}%); "
-                f"{humidity_text} is still safe"
+                f"{humidity_text} is still comfortable"
             )
         else:
             humidity_status = "ideal"
@@ -263,20 +285,21 @@ def evaluate_comfort(
         lux_text = f"{_format_number(illuminance_value, 1)} lx"
         if illuminance_value > cfg.illuminance_max_lx:
             brightness_status = "too_bright"
-            issues.append(
-                _Issue(
-                    "too_bright",
-                    "Too bright",
-                    f"{lux_text} is above the safe sleep maximum "
-                    f"({_format_number(cfg.illuminance_max_lx)} lx)",
-                )
+            issue = _Issue(
+                "too_bright",
+                "Too bright",
+                f"{lux_text} is above the comfort maximum "
+                f"({_format_number(cfg.illuminance_max_lx)} lx)",
             )
+            issues.append(issue)
+            deviation_labels.append(issue.label)
         elif illuminance_value > cfg.ideal_illuminance_max_lx:
             brightness_status = "brighter_than_ideal"
+            deviation_labels.append("Brighter than ideal")
             advisories.append(
-                f"Brighter than ideal (≤"
+                f"brighter than ideal (≤"
                 f"{_format_number(cfg.ideal_illuminance_max_lx)} lx for sleep); "
-                f"{lux_text} is still safe"
+                f"{lux_text}"
             )
         else:
             brightness_status = "ideal"
@@ -288,19 +311,20 @@ def evaluate_comfort(
         noise_text = f"{_format_number(noise_value, 1)} dB"
         if noise_value > cfg.noise_max_db:
             noise_status = "too_noisy"
-            issues.append(
-                _Issue(
-                    "too_noisy",
-                    "Too noisy",
-                    f"{noise_text} is above the safe maximum "
-                    f"({_format_number(cfg.noise_max_db)} dB)",
-                )
+            issue = _Issue(
+                "too_noisy",
+                "Too noisy",
+                f"{noise_text} is above the comfort maximum "
+                f"({_format_number(cfg.noise_max_db)} dB)",
             )
+            issues.append(issue)
+            deviation_labels.append(issue.label)
         elif noise_value > cfg.ideal_noise_max_db:
             noise_status = "louder_than_ideal"
+            deviation_labels.append("Louder than ideal")
             advisories.append(
-                f"Louder than ideal (≤{_format_number(cfg.ideal_noise_max_db)} dB); "
-                f"{noise_text} is still safe"
+                f"louder than ideal (≤{_format_number(cfg.ideal_noise_max_db)} dB); "
+                f"{noise_text}"
             )
         else:
             noise_status = "ideal"
@@ -318,7 +342,6 @@ def evaluate_comfort(
         return ComfortResult(
             state=None,
             rating="unknown",
-            safe=None,
             issues=(),
             issue_labels=(),
             advisories=(),
@@ -341,7 +364,9 @@ def evaluate_comfort(
     issue_labels = tuple(issue.label for issue in issues)
     readings: list[str] = []
     if temperature_display is not None:
-        readings.append(format_temperature(float(temperature_c or 0.0), unit, decimals=1))
+        readings.append(
+            format_temperature(float(temperature_c or 0.0), unit, decimals=1)
+        )
     if humidity_value is not None:
         readings.append(f"{_format_number(humidity_value, 1)}% humidity")
     if illuminance_value is not None:
@@ -350,40 +375,37 @@ def evaluate_comfort(
         readings.append(f"{_format_number(noise_value, 1)} dB")
     reading_text = ", ".join(readings)
 
-    if issues:
-        state = ", ".join(issue_labels)
-        safe: bool | None = False
-        rating = "uncomfortable"
-        summary = (
-            f"Uncomfortable: {'; '.join(issue.detail for issue in issues)} "
-            f"({reading_text})"
-        )
+    if deviation_labels:
+        state = ", ".join(deviation_labels)
+        if issues:
+            rating = "uncomfortable"
+            summary = (
+                f"Uncomfortable: {'; '.join(issue.detail for issue in issues)}"
+                f"{'; ' if advisories else ''}{'; '.join(advisories)} "
+                f"({reading_text})"
+            )
+        else:
+            rating = "good"
+            summary = f"Good, but {'; '.join(advisories)} ({reading_text})"
     else:
-        safe = True
-        # "Ideal" requires both core comfort measurements (temperature and
-        # humidity) within the ideal sleep guidance; every other measured
-        # metric must also be within its ideal range. Missing optional
-        # measurements (e.g. brightness on cloud-only accounts) do not block
-        # an Ideal rating.
         core_measured = (
             temperature_display is not None and humidity_value is not None
         )
-        if advisories or not core_measured:
-            rating = "safe"
-            state = "Safe"
-            if advisories:
-                summary = f"Safe, but {'; '.join(advisories)} ({reading_text})"
-            else:
-                summary = f"Safe ({reading_text})"
-        else:
-            rating = "ideal"
+        if core_measured:
             state = "Ideal"
+            rating = "ideal"
             summary = f"Ideal for sleep ({reading_text})"
+        else:
+            state = "Good"
+            rating = "good"
+            summary = (
+                f"Good ({reading_text}); temperature and humidity are not both "
+                "measured"
+            )
 
     return ComfortResult(
         state=state,
         rating=rating,
-        safe=safe,
         issues=issue_codes,
         issue_labels=issue_labels,
         advisories=tuple(advisories),
@@ -405,6 +427,107 @@ def evaluate_comfort(
     )
 
 
+def evaluate_safety(
+    *,
+    temperature_c: float | None = None,
+    humidity: float | None = None,
+    settings: ComfortSettings | None = None,
+    temperature_unit: str = "°C",
+) -> SafetyResult:
+    """Evaluate room safety from temperature and humidity only.
+
+    Brightness and noise are deliberately excluded: they can be uncontrollable
+    or caused by the baby and never clear the ``safe`` flag.
+    """
+    cfg = settings or ComfortSettings()
+    unit = "°F" if _is_fahrenheit(temperature_unit) else "°C"
+    issues: list[_Issue] = []
+    readings: list[str] = []
+    temperature_measured = temperature_c is not None
+    humidity_measured = humidity is not None
+
+    if temperature_c is not None:
+        temp = float(temperature_c)
+        temp_text = format_temperature(temp, unit, decimals=1)
+        readings.append(temp_text)
+        limit_text = format_temperature_range(
+            cfg.temperature_min_c, cfg.temperature_max_c, unit
+        )
+        if temp < cfg.temperature_min_c:
+            issues.append(
+                _Issue(
+                    "too_cold",
+                    "Too cold",
+                    f"{temp_text} is below the safe minimum ({limit_text})",
+                )
+            )
+        elif temp > cfg.temperature_max_c:
+            issues.append(
+                _Issue(
+                    "too_hot",
+                    "Too hot",
+                    f"{temp_text} is above the safe maximum ({limit_text})",
+                )
+            )
+
+    if humidity is not None:
+        hum = float(humidity)
+        humidity_text = f"{_format_number(hum, 1)}%"
+        readings.append(f"{humidity_text} humidity")
+        if hum < cfg.humidity_min:
+            issues.append(
+                _Issue(
+                    "too_dry",
+                    "Too dry",
+                    f"{humidity_text} is below the safe minimum "
+                    f"({_format_number(cfg.humidity_min)}%)",
+                )
+            )
+        elif hum > cfg.humidity_max:
+            issues.append(
+                _Issue(
+                    "too_humid",
+                    "Too humid",
+                    f"{humidity_text} is above the safe maximum "
+                    f"({_format_number(cfg.humidity_max)}%)",
+                )
+            )
+
+    if issues:
+        reading_text = ", ".join(readings)
+        return SafetyResult(
+            status="unsafe",
+            safe=False,
+            issues=tuple(issue.code for issue in issues),
+            issue_labels=tuple(issue.label for issue in issues),
+            summary=(
+                f"Unsafe: {'; '.join(issue.detail for issue in issues)} "
+                f"({reading_text})"
+            ),
+        )
+    if temperature_measured or humidity_measured:
+        reading_text = ", ".join(readings)
+        covered = (
+            "temperature and humidity are"
+            if temperature_measured and humidity_measured
+            else "measured readings are"
+        )
+        return SafetyResult(
+            status="safe",
+            safe=True,
+            issues=(),
+            issue_labels=(),
+            summary=f"Safe: {covered} within safe limits ({reading_text})",
+        )
+    return SafetyResult(
+        status="unknown",
+        safe=None,
+        issues=(),
+        issue_labels=(),
+        summary="No temperature or humidity data for safety evaluation yet",
+    )
+
+
 def comfort_attributes(result: ComfortResult) -> dict[str, Any]:
     """Return HA sensor attributes for a comfort result."""
     cfg = result.settings
@@ -412,20 +535,19 @@ def comfort_attributes(result: ComfortResult) -> dict[str, Any]:
     ideal_t = format_temperature_range(
         cfg.ideal_temperature_min_c, cfg.ideal_temperature_max_c, unit
     )
-    safe_t = format_temperature_range(
+    limit_t = format_temperature_range(
         cfg.temperature_min_c, cfg.temperature_max_c, unit
     )
     ideal_h = (
         f"{_format_number(cfg.ideal_humidity_min)}–"
         f"{_format_number(cfg.ideal_humidity_max)}%"
     )
-    safe_h = (
+    limit_h = (
         f"{_format_number(cfg.humidity_min)}–"
         f"{_format_number(cfg.humidity_max)}%"
     )
     attrs: dict[str, Any] = {
         "rating": result.rating,
-        "safe": result.safe,
         "issues": list(result.issues),
         "issue_labels": list(result.issue_labels),
         "advisories": list(result.advisories),
@@ -447,7 +569,7 @@ def comfort_attributes(result: ComfortResult) -> dict[str, Any]:
         "noise_db": result.noise_db,
         "wifi_signal_dbm": result.wifi_signal_dbm,
         "ideal_temperature_range": ideal_t,
-        "safe_temperature_range": safe_t,
+        "safe_temperature_range": limit_t,
         "ideal_temperature_min": (
             _display_temperature(cfg.ideal_temperature_min_c, unit)
         ),
@@ -457,13 +579,24 @@ def comfort_attributes(result: ComfortResult) -> dict[str, Any]:
         "safe_temperature_min": _display_temperature(cfg.temperature_min_c, unit),
         "safe_temperature_max": _display_temperature(cfg.temperature_max_c, unit),
         "ideal_humidity_range": ideal_h,
-        "safe_humidity_range": safe_h,
+        "safe_humidity_range": limit_h,
         "ideal_brightness_max_lx": cfg.ideal_illuminance_max_lx,
         "safe_brightness_max_lx": cfg.illuminance_max_lx,
         "ideal_noise_max_db": cfg.ideal_noise_max_db,
         "safe_noise_max_db": cfg.noise_max_db,
     }
     return {key: value for key, value in attrs.items() if value is not None}
+
+
+def safety_attributes(result: SafetyResult) -> dict[str, Any]:
+    """Return HA sensor attributes for the independent safety evaluation."""
+    return {
+        "safe": result.safe,
+        "safety_status": result.status,
+        "safety_issues": list(result.issues),
+        "safety_issue_labels": list(result.issue_labels),
+        "safety_summary": result.summary,
+    }
 
 
 def _float_option(entry: Any, key: str, default: float, low: float, high: float) -> float:
@@ -476,7 +609,7 @@ def _float_option(entry: Any, key: str, default: float, low: float, high: float)
 
 
 def comfort_settings_from_entry(entry: Any) -> ComfortSettings:
-    """Load comfort thresholds from config-entry options with safe defaults."""
+    """Load comfort/safety thresholds from config-entry options with defaults."""
     temp_min = _float_option(
         entry,
         CONF_COMFORT_TEMPERATURE_MIN,
