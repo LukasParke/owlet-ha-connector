@@ -23,28 +23,15 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .api import OwletApiClient, OwletApiError, OwletAuthError
+from .comfort import ComfortSettings, comfort_settings_from_entry
 from .const import (
     CONF_ALERT_INTERVAL,
-    CONF_COMFORT_HUMIDITY_MAX,
-    CONF_COMFORT_HUMIDITY_MIN,
-    CONF_COMFORT_TEMPERATURE_MAX,
-    CONF_COMFORT_TEMPERATURE_MIN,
     CONF_LIVE_DETECTION,
-    CONF_SOUND_THRESHOLD_DB,
     DEFAULT_ALERT_INTERVAL,
-    DEFAULT_COMFORT_HUMIDITY_MAX,
-    DEFAULT_COMFORT_HUMIDITY_MIN,
-    DEFAULT_COMFORT_TEMPERATURE_MAX,
-    DEFAULT_COMFORT_TEMPERATURE_MIN,
     DEFAULT_LIVE_DETECTION,
-    DEFAULT_SOUND_THRESHOLD_DB,
     DOMAIN,
     MAX_ALERT_INTERVAL,
-    MAX_COMFORT_TEMPERATURE,
-    MAX_SOUND_THRESHOLD_DB,
     MIN_ALERT_INTERVAL,
-    MIN_COMFORT_TEMPERATURE,
-    MIN_SOUND_THRESHOLD_DB,
 )
 from .extract import ClipInfo, parse_date, parse_dt, to_num, to_text
 from .live_detection import (
@@ -110,10 +97,12 @@ _MAX_SEEN = 5000
 
 # Filter strategies for GET /events, from most specific to least. Some
 # accounts reject unknown event-type names in the filter (newer camera alert
-# types are not part of the older ApiEvent enum), so retry simpler filters
-# and remember the first one that works. ``time`` (all event types in the time
-# window, filtered client-side) is preferred over ``core`` because the core
-# filter cannot return crying or room-comfort events.
+# types are not part of the older ApiEvent enum), so retry simpler filters.
+# ``time`` (all event types in the time window, filtered client-side) is
+# preferred over ``core`` because the core filter cannot return crying or
+# room-comfort events. A filter can also be accepted yet return no events
+# (observed for time-only filters on live accounts), so keep probing until a
+# mode actually yields events and remember that mode.
 _FILTER_MODES: tuple[str, ...] = ("full", "time", "core", "none")
 _CORE_CAMERA_TYPES: tuple[str, ...] = (
     "EVENT_TYPE_SERVICE_CAMERA_SOUND",
@@ -364,70 +353,31 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
         self._seen: set[str] = set()
         self._seen_order: deque[str] = deque()
         self._events_skip_until: datetime | None = None
-        self._filter_mode = "full"
+        self._filter_mode: str | None = None
+        self._filter_failed: set[str] = set()
         self._closed = False
 
         def _option(key: str, default: Any) -> Any:
             return entry.options.get(key, entry.data.get(key, default))
 
-        def _float_option(key: str, default: float, low: float, high: float) -> float:
-            try:
-                value = float(_option(key, default))
-            except (TypeError, ValueError):
-                value = default
-            return max(low, min(high, value))
-
         self._live_detection_enabled = bool(
             _option(CONF_LIVE_DETECTION, DEFAULT_LIVE_DETECTION)
         )
-        self._sound_threshold_db = _float_option(
-            CONF_SOUND_THRESHOLD_DB,
-            DEFAULT_SOUND_THRESHOLD_DB,
-            MIN_SOUND_THRESHOLD_DB,
-            MAX_SOUND_THRESHOLD_DB,
-        )
-        comfort_temp_min = _float_option(
-            CONF_COMFORT_TEMPERATURE_MIN,
-            DEFAULT_COMFORT_TEMPERATURE_MIN,
-            MIN_COMFORT_TEMPERATURE,
-            MAX_COMFORT_TEMPERATURE,
-        )
-        comfort_temp_max = _float_option(
-            CONF_COMFORT_TEMPERATURE_MAX,
-            DEFAULT_COMFORT_TEMPERATURE_MAX,
-            MIN_COMFORT_TEMPERATURE,
-            MAX_COMFORT_TEMPERATURE,
-        )
-        if comfort_temp_max <= comfort_temp_min:
-            comfort_temp_min = DEFAULT_COMFORT_TEMPERATURE_MIN
-            comfort_temp_max = DEFAULT_COMFORT_TEMPERATURE_MAX
-        comfort_hum_min = _float_option(
-            CONF_COMFORT_HUMIDITY_MIN, DEFAULT_COMFORT_HUMIDITY_MIN, 0.0, 100.0
-        )
-        comfort_hum_max = _float_option(
-            CONF_COMFORT_HUMIDITY_MAX, DEFAULT_COMFORT_HUMIDITY_MAX, 0.0, 100.0
-        )
-        if comfort_hum_max <= comfort_hum_min:
-            comfort_hum_min = DEFAULT_COMFORT_HUMIDITY_MIN
-            comfort_hum_max = DEFAULT_COMFORT_HUMIDITY_MAX
-        self._comfort_settings = (
-            comfort_temp_min,
-            comfort_temp_max,
-            comfort_hum_min,
-            comfort_hum_max,
-        )
+        self._comfort_settings: ComfortSettings = comfort_settings_from_entry(entry)
+        self._sound_threshold_db = self._comfort_settings.noise_max_db
         self._noise_detectors: dict[str, LiveNoiseDetector] = {}
         self._environment_detectors: dict[str, LiveEnvironmentDetector] = {}
         self._live_managers: dict[str, Any] = {}
         self._live_removers: list[Any] = []
         self._live_last_sensor_at: dict[str, Any] = {}
+        self._live_sensor_values: dict[str, dict[str, Any]] = {}
 
         self.recent_alerts: deque[dict[str, Any]] = deque(maxlen=30)
         self.debug: dict[str, Any] = {
             "events_status": "not_polled",
             "events_error": None,
             "events_count": 0,
-            "events_filter_mode": self._filter_mode,
+            "events_filter_mode": None,
             "events_event_types": [],
             "events_sample": [],
             "events_matched": 0,
@@ -524,11 +474,23 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             self.debug["events_count"] = 0
             return []
         modes = list(_FILTER_MODES)
-        start_index = (
-            modes.index(self._filter_mode) if self._filter_mode in modes else 0
+        # If every filter shape failed (e.g. a transient outage), retry them
+        # all after the backoff instead of giving up permanently.
+        if all(mode in self._filter_failed for mode in modes):
+            self._filter_failed.clear()
+
+        candidates: list[str] = []
+        if self._filter_mode is not None:
+            candidates.append(self._filter_mode)
+        candidates.extend(
+            mode
+            for mode in modes
+            if mode != self._filter_mode and mode not in self._filter_failed
         )
+
         last_error: str | None = None
-        for mode in modes[start_index:]:
+        empty_mode: str | None = None
+        for mode in candidates:
             filter_value = self._build_filter(mode, window_start)
             try:
                 events = await self.client.async_get_events(
@@ -538,11 +500,17 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
                 raise
             except OwletApiError as err:
                 last_error = str(err)
+                if mode != self._filter_mode:
+                    self._filter_failed.add(mode)
                 _LOGGER.debug(
                     "Owlet events filter mode %s failed (%s); trying simpler mode",
                     mode,
                     err,
                 )
+                continue
+            if not events:
+                if empty_mode is None:
+                    empty_mode = mode
                 continue
             self._filter_mode = mode
             self.debug["events_filter_mode"] = mode
@@ -551,7 +519,18 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             self.debug["events_count"] = len(events)
             self.debug["last_success_at"] = now.isoformat()
             return events
-        self.debug["events_filter_mode"] = self._filter_mode
+
+        if empty_mode is not None:
+            self.debug["events_filter_mode"] = empty_mode
+            self.debug["events_status"] = (
+                "ok" if empty_mode != "none" else "unfiltered"
+            )
+            self.debug["events_error"] = last_error
+            self.debug["events_count"] = 0
+            self.debug["last_success_at"] = now.isoformat()
+            return []
+
+        self.debug["events_filter_mode"] = self._filter_mode or "none"
         self.debug["events_error"] = last_error
         self.debug["events_status"] = "error"
         self.debug["events_count"] = 0
@@ -665,15 +644,16 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             return
         if profile_id in self._live_managers:
             return
-        temp_min, temp_max, hum_min, hum_max = self._comfort_settings
+        settings = self._comfort_settings
         self._noise_detectors[profile_id] = LiveNoiseDetector(
-            threshold_db=self._sound_threshold_db
+            threshold_db=settings.noise_max_db
         )
         self._environment_detectors[profile_id] = LiveEnvironmentDetector(
-            temperature_min=temp_min,
-            temperature_max=temp_max,
-            humidity_min=hum_min,
-            humidity_max=hum_max,
+            temperature_min=settings.temperature_min_c,
+            temperature_max=settings.temperature_max_c,
+            humidity_min=settings.humidity_min,
+            humidity_max=settings.humidity_max,
+            illuminance_max=settings.illuminance_max_lx,
         )
         self._live_managers[profile_id] = manager
         remove = manager.async_add_listener(
@@ -707,6 +687,13 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
         if updated is None or updated == self._live_last_sensor_at.get(profile_id):
             return
         self._live_last_sensor_at[profile_id] = updated
+        self._live_sensor_values[profile_id] = {
+            "temperature_c": getattr(snap, "temperature", None),
+            "humidity_percent": getattr(snap, "humidity", None),
+            "sound_level_db": getattr(snap, "sound_level", None),
+            "illuminance_lx": getattr(snap, "illuminance", None),
+            "wifi_signal_dbm": getattr(snap, "wifi_signal", None),
+        }
         timestamp = (
             updated
             if isinstance(updated, datetime)
@@ -744,6 +731,15 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
                     and not isinstance(humidity, bool)
                     else None
                 ),
+                illuminance=(
+                    float(illuminance)
+                    if isinstance(
+                        (illuminance := getattr(snap, "illuminance", None)),
+                        (int, float),
+                    )
+                    and not isinstance(illuminance, bool)
+                    else None
+                ),
             ):
                 self._ingest(
                     self._live_alert(profile_id, detection),
@@ -769,6 +765,7 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
         self._noise_detectors.clear()
         self._environment_detectors.clear()
         self._live_last_sensor_at.clear()
+        self._live_sensor_values.clear()
 
     def diagnostics(self) -> dict[str, Any]:
         """Return safe diagnostics for alert polling and live detection."""
@@ -777,6 +774,7 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             noise = self._noise_detectors.get(profile_id)
             environment = self._environment_detectors.get(profile_id)
             live_profiles[profile_id] = {
+                "sensors": self._live_sensor_values.get(profile_id, {}),
                 "noise": noise.diagnostics() if noise is not None else None,
                 "environment": (
                     environment.diagnostics() if environment is not None else None
@@ -786,11 +784,16 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             **self.debug,
             "live_detection": {
                 "enabled": self._live_detection_enabled,
-                "sound_threshold_db": self._sound_threshold_db,
-                "comfort_temperature_min": self._comfort_settings[0],
-                "comfort_temperature_max": self._comfort_settings[1],
-                "comfort_humidity_min": self._comfort_settings[2],
-                "comfort_humidity_max": self._comfort_settings[3],
+                "sound_threshold_db": self._comfort_settings.noise_max_db,
+                "comfort_temperature_min": self._comfort_settings.temperature_min_c,
+                "comfort_temperature_max": self._comfort_settings.temperature_max_c,
+                "comfort_humidity_min": self._comfort_settings.humidity_min,
+                "comfort_humidity_max": self._comfort_settings.humidity_max,
+                "comfort_illuminance_max": self._comfort_settings.illuminance_max_lx,
+                "comfort_ideal_temperature_min": self._comfort_settings.ideal_temperature_min_c,
+                "comfort_ideal_temperature_max": self._comfort_settings.ideal_temperature_max_c,
+                "comfort_ideal_humidity_min": self._comfort_settings.ideal_humidity_min,
+                "comfort_ideal_humidity_max": self._comfort_settings.ideal_humidity_max,
                 "profiles": live_profiles,
             },
             "seen_events": len(self._seen),

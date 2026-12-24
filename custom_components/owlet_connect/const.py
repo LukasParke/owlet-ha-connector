@@ -12,7 +12,7 @@ from dataclasses import dataclass
 DOMAIN = "owlet_connect"
 NAME = "Owlet Connect"
 MANUFACTURER = "Owlet"
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 
 CONFIGURATION_URL = "https://owletcare.com"
 
@@ -38,6 +38,11 @@ CONF_COMFORT_TEMPERATURE_MIN = "comfort_temperature_min"
 CONF_COMFORT_TEMPERATURE_MAX = "comfort_temperature_max"
 CONF_COMFORT_HUMIDITY_MIN = "comfort_humidity_min"
 CONF_COMFORT_HUMIDITY_MAX = "comfort_humidity_max"
+CONF_COMFORT_ILLUMINANCE_MAX = "comfort_illuminance_max"
+CONF_COMFORT_IDEAL_TEMPERATURE_MIN = "comfort_ideal_temperature_min"
+CONF_COMFORT_IDEAL_TEMPERATURE_MAX = "comfort_ideal_temperature_max"
+CONF_COMFORT_IDEAL_HUMIDITY_MIN = "comfort_ideal_humidity_min"
+CONF_COMFORT_IDEAL_HUMIDITY_MAX = "comfort_ideal_humidity_max"
 CONF_AUTO_PREPARE_NATIVE = "auto_prepare_native"
 CONF_NATIVE_KEEP_WARM = "native_keep_warm"
 CONF_NATIVE_IDLE_TIMEOUT = "native_idle_timeout"
@@ -65,7 +70,7 @@ MIN_ALERT_INTERVAL = 15
 MAX_ALERT_INTERVAL = 3600
 # Deterministic local detections from live camera telemetry.
 DEFAULT_LIVE_DETECTION = True
-DEFAULT_SOUND_THRESHOLD_DB = 55.0
+DEFAULT_SOUND_THRESHOLD_DB = 50.0
 MIN_SOUND_THRESHOLD_DB = 35.0
 MAX_SOUND_THRESHOLD_DB = 110.0
 DEFAULT_COMFORT_TEMPERATURE_MIN = 16.0  # °C
@@ -74,6 +79,13 @@ MIN_COMFORT_TEMPERATURE = -10.0
 MAX_COMFORT_TEMPERATURE = 50.0
 DEFAULT_COMFORT_HUMIDITY_MIN = 25.0  # %
 DEFAULT_COMFORT_HUMIDITY_MAX = 70.0  # %
+DEFAULT_COMFORT_ILLUMINANCE_MAX = 50.0  # lx
+DEFAULT_COMFORT_IDEAL_TEMPERATURE_MIN = 20.0  # °C (68 °F)
+DEFAULT_COMFORT_IDEAL_TEMPERATURE_MAX = 22.0  # °C (72 °F)
+DEFAULT_COMFORT_IDEAL_HUMIDITY_MIN = 40.0  # %
+DEFAULT_COMFORT_IDEAL_HUMIDITY_MAX = 60.0  # %
+MIN_COMFORT_ILLUMINANCE = 0.0
+MAX_COMFORT_ILLUMINANCE = 10000.0
 DEFAULT_LIVE_INTERVAL = 30  # seconds
 # Owlet's cloud room-environment history is hourly; a 5-minute poll picks up
 # every new hourly point promptly without hammering the API.

@@ -45,11 +45,14 @@ async def _setup(hass: HomeAssistant, aioclient_mock, options=None):
     return entry, _FakeNativeManager.created[0]
 
 
-def _feed(manager, ts: datetime, *, sound=35, temp=22, humidity=50) -> None:
+def _feed(
+    manager, ts: datetime, *, sound=35, temp=22, humidity=50, illuminance=5
+) -> None:
     snap = manager.snapshot
     snap.sound_level = sound
     snap.temperature = temp
     snap.humidity = humidity
+    snap.illuminance = illuminance
     snap.last_sensor_update_at = ts
     for listener in list(manager.listeners):
         listener()
@@ -108,14 +111,39 @@ async def test_live_telemetry_produces_sound_cry_and_comfort_alerts(
     assert bus_events[-1]["alert_type"] == "temperature_high"
     assert bus_events[-1]["source"] == "camera_live_stream"
 
+    # Three consecutive bright samples trigger the illuminance_high comfort alert.
+    for offset in (22, 24, 26):
+        _feed(
+            manager,
+            T0 + timedelta(seconds=offset),
+            temp=22,
+            humidity=50,
+            illuminance=150,
+        )
+    await hass.async_block_till_done()
+    comfort_state = hass.states.get(COMFORT)
+    assert comfort_state is not None and comfort_state.state == "on"
+    assert comfort_state.attributes["alert_type"] == "illuminance_high"
+    assert comfort_state.attributes["illuminance"] == 150.0
+    assert comfort_state.attributes["illuminance_max"] == 50.0
+    assert comfort_state.attributes["detector"] == "live_environment"
+    assert bus_events[-1]["alert_type"] == "illuminance_high"
+    assert len(comfort_state.attributes["recent_detections"]) == 2
+
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     live = diagnostics["alerts"]["live_detection"]
     assert live["enabled"] is True
-    assert live["sound_threshold_db"] == 55.0
+    assert live["sound_threshold_db"] == 50.0
     profile_live = live["profiles"]["profile-1"]
-    assert profile_live["noise"]["threshold_db"] >= 55.0
+    assert profile_live["noise"]["threshold_db"] >= 50.0
+    assert profile_live["noise"]["peak_level_db"] >= 60.0
+    assert profile_live["noise"]["loud_samples"] >= 3
+    assert profile_live["noise"]["last_loud_at"] is not None
     assert profile_live["noise"]["samples"] >= 10
-    assert profile_live["environment"]["temperature"]["active"] == "high"
+    assert profile_live["environment"]["temperature"]["active"] is None
+    assert profile_live["environment"]["illuminance"]["active"] == "high"
+    assert profile_live["sensors"]["illuminance_lx"] == 150
+    assert profile_live["sensors"]["wifi_signal_dbm"] == -60
     sources = {alert["source"] for alert in diagnostics["alerts"]["recent_alerts"]}
     assert {"live_noise", "live_environment"} <= sources
 
@@ -144,3 +172,81 @@ async def test_live_detection_can_be_disabled_in_options(
     assert hass.states.get(CRY).state == "off"
     assert hass.states.get(COMFORT).state == "off"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_comfort_level_sensor_rates_live_and_cloud_environment(
+    hass: HomeAssistant, aioclient_mock
+):
+    """Comfort level combines every camera environment metric with sane defaults."""
+    entry, manager = await _setup(hass, aioclient_mock)
+    entity_id = "sensor.owlet_emma_comfort_level"
+    state = hass.states.get(entity_id)
+    assert state is not None
+    # Without live sensor readings, the cloud camera summary fills in
+    # (71 F, humidity 43%, noise 38 dB) and already rates as ideal.
+    manager.snapshot.temperature = None
+    manager.snapshot.humidity = None
+    manager.snapshot.sound_level = None
+    manager.snapshot.illuminance = None
+    manager.snapshot.wifi_signal = None
+    for listener in list(manager.listeners):
+        listener()
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "Ideal"
+    assert state.attributes["rating"] == "ideal"
+    assert state.attributes["safe"] is True
+    assert state.attributes["source"] == "owlet_cloud"
+    assert state.attributes["temperature_c"] == 21.7
+    assert "brightness_lx" not in state.attributes
+    assert state.attributes["ideal_temperature_range"] == "20–22°C"
+    assert state.attributes["safe_temperature_range"] == "16–26°C"
+    assert state.attributes["ideal_humidity_range"] == "40–60%"
+    assert state.attributes["safe_humidity_range"] == "25–70%"
+
+    # Live telemetry overrides cloud averages and adds brightness + Wi-Fi.
+    _feed(manager, T0, sound=35, temp=21, humidity=50, illuminance=5)
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "Ideal"
+    assert state.attributes["source"] == "camera_live_stream"
+    assert state.attributes["temperature_c"] == 21.0
+    assert state.attributes["temperature"] == 21.0
+    assert state.attributes["temperature_unit"] == "°C"
+    assert state.attributes["brightness_lx"] == 5.0
+    assert state.attributes["noise_db"] == 35.0
+
+    # Safe but outside the ideal sleep guidance (cooler + drier than ideal).
+    _feed(manager, T0 + timedelta(seconds=2), sound=48, temp=18, humidity=30,
+          illuminance=20)
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "Safe"
+    assert state.attributes["rating"] == "safe"
+    assert state.attributes["safe"] is True
+    assert state.attributes["temperature_status"] == "cooler_than_ideal"
+    assert state.attributes["humidity_status"] == "drier_than_ideal"
+    assert state.attributes["brightness_status"] == "brighter_than_ideal"
+    assert state.attributes["noise_status"] == "louder_than_ideal"
+    assert len(state.attributes["advisories"]) == 4
+    assert state.attributes["issues"] == []
+
+    # Outside safe limits: one combined, explicit rating with safe=False.
+    _feed(manager, T0 + timedelta(seconds=4), sound=65, temp=28, humidity=20,
+          illuminance=200)
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "Too hot, Too dry, Too bright, Too noisy"
+    assert state.attributes["rating"] == "uncomfortable"
+    assert state.attributes["safe"] is False
+    assert state.attributes["issues"] == [
+        "too_hot",
+        "too_dry",
+        "too_bright",
+        "too_noisy",
+    ]
+    assert state.attributes["summary"].startswith("Uncomfortable: ")
+    assert state.attributes["noise_db"] == 65.0
+    assert state.attributes["brightness_lx"] == 200.0
+    assert "ideal_temperature_range" in state.attributes
+    await hass.config_entries.async_unload(entry.entry_id)

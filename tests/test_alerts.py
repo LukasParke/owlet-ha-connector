@@ -77,6 +77,7 @@ async def test_camera_alerts_fire_binary_sensors_and_bus_event(
         "temperature_low",
         "humidity_high",
         "humidity_low",
+        "illuminance_high",
         "room_comfort",
     }
 
@@ -458,3 +459,60 @@ def test_cloud_event_classification_handles_variants_and_rejects_sock_alerts():
     )
     clip_alert = _alert_from_clip("profile-1", clip)
     assert clip_alert is not None and clip_alert.kind == "crying"
+
+
+async def test_event_filter_keeps_probing_when_time_filter_returns_empty(
+    hass: HomeAssistant, aioclient_mock
+):
+    """A time-only filter accepted with zero events must not hide later events."""
+    from urllib.parse import parse_qs, urlsplit
+
+    now = dt_util.utcnow()
+    iso = now.isoformat(timespec="seconds")
+    state: dict[str, object] = {"filters": [], "events": []}
+
+    async def _events_side_effect(method, url, data):
+        query = parse_qs(urlsplit(str(url)).query)
+        filter_value = query.get("filter", [""])[0]
+        state["filters"].append(filter_value)
+        if "CAMERA_CRYING" in filter_value:
+            return AiohttpClientMockResponse(
+                method=method, url=url, status=400, json={"message": "unknown eventType"}
+            )
+        if "eventType=" not in filter_value:
+            # Live accounts accept the time-only filter but return no events.
+            return AiohttpClientMockResponse(
+                method=method, url=url, json={"events": []}
+            )
+        return AiohttpClientMockResponse(
+            method=method, url=url, json={"events": state["events"]}
+        )
+
+    aioclient_mock.get(EVENTS_RE, side_effect=_events_side_effect)
+    register_cloud(aioclient_mock)
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    alerts = entry.runtime_data.alerts
+
+    # Setup probed all modes; none had events yet, so no mode is sticky.
+    assert alerts._filter_mode is None
+    assert alerts.debug["events_filter_mode"] == "time"
+
+    state["events"] = [
+        _event("EVENT_TYPE_SERVICE_CAMERA_SOUND", "evt-sound-probe", iso)
+    ]
+    await alerts.async_refresh()
+    await hass.async_block_till_done()
+    assert alerts._filter_mode == "core"
+    assert alerts.debug["events_filter_mode"] == "core"
+    assert hass.states.get(ALERT_ENTITIES[1]).state == "on"
+
+    # Once a productive mode is found, polls stick to it (single request).
+    count = len(state["filters"])
+    await alerts.async_refresh()
+    assert len(state["filters"]) == count + 1
+    assert "eventType=" in str(state["filters"][-1])
+    assert "CAMERA_CRYING" not in str(state["filters"][-1])
+    await hass.config_entries.async_unload(entry.entry_id)

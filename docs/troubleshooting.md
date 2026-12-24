@@ -70,11 +70,22 @@
 * **Profile ids** come from the resource-style `name` field of the v2 profile
   payload (`accounts/{accountKey}/profiles/{profileId}`), as the app does.
 * **Camera alerts combine deterministic live detections with cloud polling.**
-  Live room noise/temperature/humidity drive Sound detected, Cry detected
-  (sustained loud-noise heuristic) and Room comfort alerts without relying on
-  Owlet's cloud detection; Motion and additional cloud events still come from
-  the Owlet events feed/clips/cry report. Diagnostics show both sources under
-  `alerts.live_detection` and `alerts.events_*`.
+  Live room noise/temperature/humidity/brightness drive Sound detected, Cry
+  detected (sustained loud-noise heuristic) and Room comfort alerts without
+  relying on Owlet's cloud detection; Motion and additional cloud events still
+  come from the Owlet events feed/clips/cry report. The Comfort level sensor
+  rates the room as Ideal/Safe/Too hot/Too cold/Too humid/Too dry/Too
+  bright/Too noisy from the same data. Diagnostics show both sources under
+  `alerts.live_detection` and `alerts.events_*`; if Cry detected seems
+  insensitive, check `profiles.<id>.noise` (`peak_level_db`, `loud_samples`,
+  `threshold_db`) and lower the sound threshold on the Alerts & live
+  detections options page (default 50 dB).
+* **Owlet's cloud event feed is sparse.** For some accounts the events API
+  only records sound/motion (crying never appears), rejects broad event-type
+  filters, or accepts the time-only filter but returns zero events. The
+  integration probes filter modes until one returns events and relies on the
+  live detectors for cry/comfort; local cry detection is a sustained-loud-noise
+  heuristic, not a medical or AI cry classifier.
 * **Camera alerts are polled, not pushed.** Owlet's push notifications use
   Firebase Cloud Messaging (not receivable by Home Assistant), so the
   integration polls the account event feed and clips instead: expect up to

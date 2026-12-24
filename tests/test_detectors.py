@@ -22,7 +22,12 @@ def _warmup(detector: LiveNoiseDetector, level: float = 35.0) -> None:
 
 
 def test_noise_detector_triggers_sound_once_per_episode_and_rearms():
-    detector = LiveNoiseDetector(threshold_db=55.0, rise_db=15.0, warmup_samples=2)
+    detector = LiveNoiseDetector(
+        threshold_db=55.0,
+        rise_db=15.0,
+        cry_window_seconds=30.0,
+        warmup_samples=2,
+    )
     _warmup(detector)
 
     # First loud sample triggers one sound alert, not crying.
@@ -133,3 +138,27 @@ def test_environment_detector_low_humidity_and_low_temperature():
     attributes = {event.kind: event.attributes for event in events}
     assert attributes["humidity_low"]["humidity"] == 15.0
     assert attributes["temperature_low"]["temperature_min"] == 16.0
+
+
+def test_environment_detector_illuminance_high_only():
+    detector = LiveEnvironmentDetector(
+        illuminance_max=50.0, confirm_samples=2, illuminance_hysteresis=5.0
+    )
+    assert detector.process(_at(0), temperature_c=22.0, illuminance=100.0) == []
+    events = detector.process(_at(2), temperature_c=22.0, illuminance=100.0)
+    assert [event.kind for event in events] == ["illuminance_high"]
+    assert events[0].attributes["illuminance"] == 100.0
+    assert events[0].attributes["illuminance_max"] == 50.0
+    assert "illuminance_min" not in events[0].attributes
+
+    # Still bright / within hysteresis: no repeat.
+    assert detector.process(_at(4), temperature_c=22.0, illuminance=90.0) == []
+    assert detector.process(_at(6), temperature_c=22.0, illuminance=47.0) == []
+    # Clearly dark re-arms.
+    assert detector.process(_at(8), temperature_c=22.0, illuminance=5.0) == []
+    events = []
+    for index in range(2):
+        events += detector.process(
+            _at(10 + index * 2), temperature_c=22.0, illuminance=80.0
+        )
+    assert [event.kind for event in events] == ["illuminance_high"]

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.10.0]
+- **Comfort level rating** (`sensor.owlet_<name>_comfort_level`): combines live room temperature, humidity, brightness (illuminance) and noise (with cloud daily averages filling any missing live values) into an explicit rating:
+  - `Ideal` (68–72 °F / 20–22 °C, 40–60 % RH, ≤10 lx, ≤45 dB), `Safe` with advisories when outside ideal sleep guidance but inside the safe limits, or `Too hot` / `Too cold` / `Too humid` / `Too dry` / `Too bright` / `Too noisy` (combined with `, `) when outside safe limits.
+  - Attributes include `rating` (`ideal`/`safe`/`uncomfortable`), `safe` (`true`/`false`), `issues`, `issue_labels`, `advisories`, `summary`, per-metric statuses, live/cloud readings, and ideal/safe ranges in Home Assistant's temperature unit.
+  - Sane defaults (safe 61–79 °F / 16–26 °C, 25–70 % RH, ≤50 lx, ≤50 dB; ideal 68–72 °F / 20–22 °C, 40–60 % RH) with optional overrides on the **Alerts & live detections** options page.
+- **All camera environment data included**: live brightness now feeds a `Too bright` rating and an `illuminance_high` room-comfort alert (3 consecutive samples, 50 lx default); camera entity gains a `live_environment` attribute; cloud `Room environment insight` is enabled by default.
+- **Options follow Home Assistant's temperature unit**: safe/ideal temperature thresholds are shown and entered in °F on US-unit systems and °C on metric systems (stored canonically in °C). Defaults display as 61/79 °F safe and 68/72 °F ideal.
+- **Alerts fixes**:
+  - Live cry heuristic made more useful after real overnight data: default sound threshold lowered from 55 dB to 50 dB, adaptive rise from +15 dB to +12 dB, and cry window widened from 45 s to 60 s (3 loud samples). Diagnostics now expose `peak_level_db`, `loud_samples` and `last_loud_at` per profile.
+  - Cloud events feed: an accepted-but-empty time-only filter no longer pins the coordinator forever; modes are probed until one actually returns events, then that mode is reused. Failed filter shapes are not re-sent on every poll.
+- Tests: 256 tests (comfort rating unit + integration tests, filter-probe regression, Fahrenheit options flow).
+
 ## [0.9.0]
 - **Deterministic local detections** from live camera telemetry (bypassing Owlet's cloud detection when needed):
   - `live_detection.py` adds a noise-floor-adaptive sound detector (default 55 dB threshold, 20 s episode gap) and a sustained-loud-noise `Cry detected` heuristic (3 loud samples within 45 s, 60 s re-arm gap), plus live temperature/humidity room-comfort detectors (3 consecutive samples outside configured ranges, hysteresis).

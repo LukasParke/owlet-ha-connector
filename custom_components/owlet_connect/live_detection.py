@@ -47,11 +47,11 @@ class LiveNoiseDetector:
     def __init__(
         self,
         *,
-        threshold_db: float = 55.0,
-        rise_db: float = 15.0,
+        threshold_db: float = 50.0,
+        rise_db: float = 12.0,
         sound_gap_seconds: float = 20.0,
         cry_peaks: int = 3,
-        cry_window_seconds: float = 45.0,
+        cry_window_seconds: float = 60.0,
         cry_gap_seconds: float = 60.0,
         warmup_samples: int = 2,
     ) -> None:
@@ -71,6 +71,9 @@ class LiveNoiseDetector:
         self._cry_active = False
         self._last_level_db: float | None = None
         self._last_threshold_db: float | None = None
+        self._peak_level_db: float | None = None
+        self._loud_samples = 0
+        self._last_loud_seen: datetime | None = None
 
     def reset(self, *, keep_baseline: bool = False) -> None:
         """Reset episode state (e.g. after the camera stream restarts)."""
@@ -95,6 +98,8 @@ class LiveNoiseDetector:
             self.reset(keep_baseline=True)
         self._last_sample = timestamp
         self._last_level_db = level
+        if self._peak_level_db is None or level > self._peak_level_db:
+            self._peak_level_db = level
         if self._baseline is None:
             self._baseline = level
         elif level < self._baseline + 8.0:
@@ -116,7 +121,9 @@ class LiveNoiseDetector:
 
         if level >= threshold:
             self._loud.append((timestamp, level))
+            self._loud_samples += 1
             self._last_loud = timestamp
+            self._last_loud_seen = timestamp
             details = {
                 "detector": "live_noise",
                 "level_db": round(level, 1),
@@ -186,6 +193,17 @@ class LiveNoiseDetector:
             "sound_active": self._sound_active,
             "cry_active": self._cry_active,
             "samples": self._samples,
+            "peak_level_db": (
+                round(self._peak_level_db, 1)
+                if self._peak_level_db is not None
+                else None
+            ),
+            "loud_samples": self._loud_samples,
+            "last_loud_at": (
+                self._last_loud_seen.isoformat()
+                if self._last_loud_seen is not None
+                else None
+            ),
         }
 
 
@@ -199,17 +217,23 @@ class LiveEnvironmentDetector:
         temperature_max: float = 26.0,
         humidity_min: float = 25.0,
         humidity_max: float = 70.0,
+        illuminance_max: float | None = 50.0,
         confirm_samples: int = 3,
         temperature_hysteresis: float = 0.5,
         humidity_hysteresis: float = 2.0,
+        illuminance_hysteresis: float = 5.0,
     ) -> None:
         self.temperature_min = float(temperature_min)
         self.temperature_max = float(temperature_max)
         self.humidity_min = float(humidity_min)
         self.humidity_max = float(humidity_max)
+        self.illuminance_max = (
+            float(illuminance_max) if illuminance_max is not None else None
+        )
         self.confirm_samples = max(1, int(confirm_samples))
         self.temperature_hysteresis = float(temperature_hysteresis)
         self.humidity_hysteresis = float(humidity_hysteresis)
+        self.illuminance_hysteresis = float(illuminance_hysteresis)
         self._states: dict[str, dict[str, Any]] = {}
 
     def reset(self) -> None:
@@ -222,8 +246,8 @@ class LiveEnvironmentDetector:
         metric: str,
         value: float | None,
         *,
-        minimum: float,
-        maximum: float,
+        minimum: float | None,
+        maximum: float | None,
         hysteresis: float,
         unit: str,
         high_kind: str,
@@ -237,25 +261,28 @@ class LiveEnvironmentDetector:
             metric, {"active": None, "candidate": None, "count": 0}
         )
         active = state["active"]
-        if number > maximum:
+        if maximum is not None and number > maximum:
             side: str | None = "high"
-        elif number < minimum:
+        elif minimum is not None and number < minimum:
             side = "low"
         else:
             side = None
 
+        def _still_active(active_side: str) -> bool:
+            if active_side == "high" and maximum is not None:
+                return number > maximum - hysteresis
+            if active_side == "low" and minimum is not None:
+                return number < minimum + hysteresis
+            return False
+
         if side is None:
-            if active == "high" and number > maximum - hysteresis:
-                return
-            if active == "low" and number < minimum + hysteresis:
+            if active is not None and _still_active(active):
                 return
             state.update(active=None, candidate=None, count=0)
             return
         if active == side:
             return
-        if active == "high" and number > maximum - hysteresis:
-            return
-        if active == "low" and number < minimum + hysteresis:
+        if active is not None and _still_active(active):
             return
         if active is not None:
             state.update(active=None, candidate=None, count=0)
@@ -272,6 +299,15 @@ class LiveEnvironmentDetector:
         limit = maximum if high else minimum
         kind = high_kind if high else low_kind
         label = metric.replace("_", " ")
+        attributes: dict[str, Any] = {
+            "detector": "live_environment",
+            metric: number,
+            "limit": limit,
+        }
+        if minimum is not None:
+            attributes[f"{metric}_min"] = minimum
+        if maximum is not None:
+            attributes[f"{metric}_max"] = maximum
         detections.append(
             LiveDetection(
                 kind=kind,
@@ -283,13 +319,7 @@ class LiveEnvironmentDetector:
                     f"{limit:g}{unit}"
                 ),
                 source="live_environment",
-                attributes={
-                    "detector": "live_environment",
-                    metric: number,
-                    f"{metric}_min": minimum,
-                    f"{metric}_max": maximum,
-                    "limit": limit,
-                },
+                attributes=attributes,
             )
         )
 
@@ -299,8 +329,9 @@ class LiveEnvironmentDetector:
         *,
         temperature_c: float | None = None,
         humidity: float | None = None,
+        illuminance: float | None = None,
     ) -> list[LiveDetection]:
-        """Feed live temperature (°C) and/or humidity (%) samples."""
+        """Feed live temperature (°C), humidity (%) and illuminance (lx)."""
         detections: list[LiveDetection] = []
         self._check(
             timestamp,
@@ -324,6 +355,18 @@ class LiveEnvironmentDetector:
             unit="%",
             high_kind="humidity_high",
             low_kind="humidity_low",
+            detections=detections,
+        )
+        self._check(
+            timestamp,
+            "illuminance",
+            illuminance,
+            minimum=None,
+            maximum=self.illuminance_max,
+            hysteresis=self.illuminance_hysteresis,
+            unit=" lx",
+            high_kind="illuminance_high",
+            low_kind="",
             detections=detections,
         )
         return detections

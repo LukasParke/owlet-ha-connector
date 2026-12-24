@@ -249,7 +249,7 @@ CLOUD_SENSOR_SPECS: tuple[CloudSensorSpec, ...] = (
     ),
     CloudSensorSpec(
         "environment_insight", "Room environment insight", "camera",
-        icon="mdi:lightbulb-on-outline", enabled_default=False,
+        icon="mdi:lightbulb-on-outline",
     ),
     # Weekly / history statistics of each room-environment measurement.
     CloudSensorSpec(

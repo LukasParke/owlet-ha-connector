@@ -27,6 +27,13 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .bridge import OwletBridgeCoordinator
+from .comfort import (
+    ComfortResult,
+    ComfortSettings,
+    comfort_attributes,
+    comfort_settings_from_entry,
+    evaluate_comfort,
+)
 from .coordinator import (
     OwletAylaCoordinator,
     OwletCloudCoordinator,
@@ -378,6 +385,158 @@ class OwletNativeSensor(_OwletNativeEntity):
         return {"updated": updated.isoformat(), "source": "camera_live_stream"}
 
 
+class OwletComfortSensor(
+    CoordinatorEntity[OwletCloudCoordinator], SensorEntity
+):
+    """Continuous room-comfort rating from all available camera environment data."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Comfort level"
+
+    def __init__(
+        self,
+        runtime: OwletRuntimeData,
+        profile_id: str,
+        settings: ComfortSettings,
+    ) -> None:
+        CoordinatorEntity.__init__(self, runtime.cloud)
+        self._runtime = runtime
+        self._profile_id = profile_id
+        self._settings = settings
+        self._attr_unique_id = (
+            f"{runtime.entry_id}_profile_{profile_id}_comfort"
+        )
+
+    @property
+    def device_info(self):
+        return profile_device_info(self._runtime, self._profile_id)
+
+    @property
+    def _profile(self):
+        data = self._runtime.cloud.data
+        if data is None:
+            return None
+        return data.profile_data.get(self._profile_id)
+
+    @property
+    def available(self) -> bool:
+        profile = self._profile
+        return bool(
+            super().available
+            and profile is not None
+            and profile.has_camera
+            and self._collect()[0]
+        )
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        manager = self._runtime.native_managers.get(self._profile_id)
+        if manager is not None:
+            self.async_on_remove(
+                manager.async_add_listener(self.async_write_ha_state)
+            )
+
+    def _temperature_unit(self) -> str:
+        if (
+            self.hass is not None
+            and self.hass.config.units.temperature_unit
+            == UnitOfTemperature.CELSIUS
+        ):
+            return UnitOfTemperature.CELSIUS
+        return UnitOfTemperature.FAHRENHEIT
+
+    def _collect(self) -> tuple[dict[str, Any], str | None, datetime | None]:
+        """Combine live camera telemetry with cloud daily averages.
+
+        Live readings win per metric; any metric not yet available live is
+        filled in from the Owlet camera summary (daily averages).
+        """
+        profile = self._profile
+        metrics = profile.metrics if profile is not None else {}
+        cloud_values: dict[str, Any] = {}
+        temperature = metrics.get("env_temperature_avg")
+        if isinstance(temperature, (int, float)) and not isinstance(
+            temperature, bool
+        ):
+            unit = str(metrics.get("env_temperature_unit") or "").strip().upper()
+            cloud_values["temperature_c"] = (
+                (float(temperature) - 32.0) * 5.0 / 9.0
+                if "F" in unit
+                else float(temperature)
+            )
+        for key, metric in (
+            ("humidity", "env_humidity_avg"),
+            ("noise_db", "env_noise_avg"),
+        ):
+            value = metrics.get(metric)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                cloud_values[key] = float(value)
+
+        manager = self._runtime.native_managers.get(self._profile_id)
+        snap = getattr(manager, "snapshot", None) if manager is not None else None
+        live_values: dict[str, Any] = {}
+        if snap is not None:
+            source_values = {
+                "temperature_c": getattr(snap, "temperature", None),
+                "humidity": getattr(snap, "humidity", None),
+                "illuminance_lx": getattr(snap, "illuminance", None),
+                "noise_db": getattr(snap, "sound_level", None),
+            }
+            live_values = {
+                key: float(value)
+                for key, value in source_values.items()
+                if isinstance(value, (int, float))
+                and not isinstance(value, bool)
+            }
+            wifi = getattr(snap, "wifi_signal", None)
+            if isinstance(wifi, (int, float)) and not isinstance(wifi, bool):
+                live_values["wifi_signal_dbm"] = float(wifi)
+        if live_values:
+            updated = getattr(snap, "last_sensor_update_at", None)
+            return (
+                {**cloud_values, **live_values},
+                "camera_live_stream",
+                updated if isinstance(updated, datetime) else None,
+            )
+        if cloud_values:
+            return cloud_values, "owlet_cloud", None
+        return {}, None, None
+
+    def _evaluate(self) -> tuple[ComfortResult, str | None, datetime | None]:
+        values, source, updated = self._collect()
+        result = evaluate_comfort(
+            **values,
+            settings=self._settings,
+            temperature_unit=self._temperature_unit(),
+            source=source,
+        )
+        return result, source, updated
+
+    @property
+    def native_value(self) -> str | None:
+        result, _source, _updated = self._evaluate()
+        return result.state
+
+    @property
+    def icon(self) -> str:
+        result, _source, _updated = self._evaluate()
+        return {
+            "ideal": "mdi:emotion-happy-outline",
+            "safe": "mdi:emotion-neutral-outline",
+            "uncomfortable": "mdi:thermometer-alert",
+        }.get(result.rating, "mdi:home-thermometer-outline")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        result, source, updated = self._evaluate()
+        attrs = comfort_attributes(result)
+        if source is not None:
+            attrs["source"] = source
+        if updated is not None:
+            attrs["updated"] = updated.isoformat()
+        return attrs
+
+
 # ---------------------------------------------------------------------------
 # Platform setup
 # ---------------------------------------------------------------------------
@@ -388,6 +547,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up Owlet cloud and live sock sensors."""
     runtime: OwletRuntimeData = entry.runtime_data
+    comfort_settings = comfort_settings_from_entry(entry)
 
     # ----- Cloud sensors: one set per profile, added on demand -----
     # Entities are created when a profile (or a new data group such as the
@@ -402,6 +562,18 @@ async def async_setup_entry(
         new_entities: list[SensorEntity] = []
         for profile_id, profile in data.profile_data.items():
             known = cloud_known.setdefault(profile_id, set())
+            has_environment = "camera" in profile.groups or (
+                profile_id in runtime.native_managers
+            )
+            if (
+                profile.has_camera
+                and has_environment
+                and "comfort" not in known
+            ):
+                known.add("comfort")
+                new_entities.append(
+                    OwletComfortSensor(runtime, profile_id, comfort_settings)
+                )
             new_groups = profile.groups - known
             if not new_groups:
                 continue

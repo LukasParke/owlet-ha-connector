@@ -226,6 +226,20 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
             audio_url = self._audio_stream_url(manager)
             if audio_url:
                 attrs["audio_stream_url"] = audio_url
+            live_environment = {
+                "temperature_c": getattr(snap, "temperature", None),
+                "humidity_percent": getattr(snap, "humidity", None),
+                "noise_db": getattr(snap, "sound_level", None),
+                "brightness_lx": getattr(snap, "illuminance", None),
+                "wifi_signal_dbm": getattr(snap, "wifi_signal", None),
+            }
+            live_environment = {
+                key: value
+                for key, value in live_environment.items()
+                if value is not None
+            }
+            if live_environment:
+                attrs["live_environment"] = live_environment
         if clip is not None:
             attrs.update(
                 {

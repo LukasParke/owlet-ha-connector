@@ -74,8 +74,10 @@ The bundled `camera` / `stream` components of Home Assistant provide the
 decoder; the integration adds no extra Python requirements.
 
 Camera attributes also include `audio_status` (when native audio is enabled),
-`native_stream_*`, `stream_mode`, clip metadata and `audio_stream_url` (a
-24-hour signed URL for the audio-only stream when the runtime is ready).
+`native_stream_*`, `stream_mode`, clip metadata, `audio_stream_url` (a
+24-hour signed URL for the audio-only stream when the runtime is ready) and
+`live_environment` (latest live temperature, humidity, noise, brightness and
+Wi-Fi signal while the native stream is active).
 
 ### Camera alerts (`binary_sensor.owlet_<name>_…`)
 
@@ -88,7 +90,7 @@ For every profile with a camera, four **binary sensors** expose clear
 | `Cry detected` | `crying` | Local sustained loud-noise heuristic; cloud cry report/clips |
 | `Sound detected` | `sound` | Local live room-noise spike; cloud events/clips |
 | `Motion detected` | `motion` | Owlet cloud events/clips |
-| `Room comfort alert` | `temperature_high`, `temperature_low`, `humidity_high`, `humidity_low`, `room_comfort` | Local live temperature/humidity thresholds; cloud events |
+| `Room comfort alert` | `temperature_high`, `temperature_low`, `humidity_high`, `humidity_low`, `illuminance_high`, `room_comfort` | Local live temperature/humidity/brightness thresholds; cloud events |
 
 The sensors are `off` normally and switch to `on` when a new detection arrives,
 auto-clearing after a short hold (90 s for cry, 60 s for sound/motion, 5 min
@@ -99,7 +101,7 @@ Each new alert also fires an `owlet_connect_alert` bus event with `entry_id`,
 `profile_id`, `alert_type`, `source` (`camera_live_stream` for local
 detections, `owlet_cloud` for cloud sources) and the detection attributes
 (`owlet_event_type`, `started_at`, `notes`, `level_db`, `baseline_db`,
-`threshold_db`, `temperature`, `humidity`, `event_name`, `clip_stream`, …).
+`threshold_db`, `temperature`, `humidity`, `illuminance`, `event_name`, `clip_stream`, …).
 Example automation:
 
 ```yaml
@@ -122,43 +124,80 @@ action:
 #### Deterministic local detections (bypasses Owlet detection)
 
 While the native stream/sensors are active the helper reports live room noise
-(dB, ~every 2 s), temperature and humidity. When **Live detections** is enabled
-(default), the integration runs deterministic detectors on that telemetry
-independently of Owlet's cloud detection:
+(dB, ~every 2 s), temperature, humidity and brightness. When **Live detections**
+is enabled (default), the integration runs deterministic detectors on that
+telemetry independently of Owlet's cloud detection:
 
 * **Sound detected (`live_noise`)** — a slowly adapting noise floor is tracked
   from quiet samples; a sample is loud when it reaches
-  `max(sound_threshold_db, baseline + 15 dB)` (default threshold 55 dB). Each
+  `max(sound_threshold_db, baseline + 12 dB)` (default threshold 50 dB). Each
   loud episode emits one `sound` detection with `level_db`, `baseline_db`,
   `threshold_db`. Re-arms after 20 s without loud samples.
 * **Cry detected (`live_noise` heuristic)** — sustained loud noise: at least
-  **3 loud samples within 45 s** emits one `crying` detection (attributes
+  **3 loud samples within 60 s** emits one `crying` detection (attributes
   `peaks`, `window_seconds`) and stays active while loud bursts continue
   (re-arms after 60 s quiet). This is intentionally a deterministic acoustic
   heuristic, not an AI cry classifier — tune `sound_threshold_db` in
-  **Options → Live detections & comfort thresholds**.
-* **Room comfort alert (`live_environment`)** — live temperature/humidity three
-  consecutive samples outside the configured thresholds (defaults 16–26 °C and
-  25–70 %), with hysteresis to avoid flapping. Emits
-  `temperature_high`/`temperature_low`/`humidity_high`/`humidity_low` with the
-  measured value and limits; re-arms when conditions return to range.
+  **Options → Alerts & live detections**.
+* **Room comfort alert (`live_environment`)** — live temperature, humidity or
+  brightness three consecutive samples outside the configured safe thresholds
+  (defaults 61–79 °F / 16–26 °C, 25–70 % RH, ≤50 lx), with hysteresis to avoid
+  flapping. Emits
+  `temperature_high`/`temperature_low`/`humidity_high`/`humidity_low`/`illuminance_high`
+  with the measured value and limits; re-arms when conditions return to range.
 * **Motion detected** still comes from Owlet's cloud events/clips (there is no
   local video motion detector).
 
 Local detections are emitted immediately (no `alert_interval` delay) and
 recorded in diagnostics under `alerts.live_detection`
-(`profiles.<id>.noise` / `.environment` state, baseline, thresholds).
+(`profiles.<id>.sensors`, `.noise` state including `peak_level_db`,
+`loud_samples`, `last_loud_at`, `.environment` state, baseline and thresholds).
+
+#### Comfort level rating (`sensor.owlet_<name>_comfort_level`)
+
+Every camera profile with environment data gets a **Comfort level** sensor that
+combines live temperature, humidity, brightness and noise with cloud daily
+averages as fallback (live values win per metric). Its state is one of:
+
+* `Ideal` — temperature and humidity measured and within the ideal sleep
+  guidance (default 68–72 °F / 20–22 °C, 40–60 % RH), and every other measured
+  metric within its ideal guidance (≤10 lx, ≤45 dB).
+* `Safe` — inside the configured safe limits but outside the ideal range, or
+  missing one of the core temperature/humidity readings. The `advisories`
+  attribute explains what is cooler/warmer/drier/more humid/brighter/louder
+  than ideal.
+* `Too hot`, `Too cold`, `Too humid`, `Too dry`, `Too bright`, `Too noisy` —
+  outside the configured safe limits; multiple issues are combined with `, `
+  (for example `Too hot, Too dry, Too bright, Too noisy`). `safe` is `false`.
+
+Attributes include `rating` (`ideal`/`safe`/`uncomfortable`), `safe`,
+`issues` and `issue_labels`, `advisories`, a human-readable `summary`,
+per-metric statuses (`temperature_status`, `humidity_status`,
+`brightness_status`, `noise_status`), the readings (`temperature`,
+`temperature_c`, `temperature_f`, `temperature_unit`, `humidity`,
+`brightness_lx`, `noise_db`, `wifi_signal_dbm`), ideal/safe ranges and limits,
+plus `source` (`camera_live_stream` or `owlet_cloud`) and `updated`.
+
+Safe and ideal thresholds are editable on the **Alerts & live detections**
+options page. Temperature fields follow Home Assistant's configured unit (°F or
+°C) while values are stored canonically in °C; defaults are 61–79 °F
+(16–26 °C) safe, 68–72 °F (20–22 °C) ideal, 25–70 % RH safe, 40–60 % RH ideal,
+50 lx safe brightness (10 lx ideal) and the live sound threshold (50 dB safe,
+45 dB ideal).
 
 #### Owlet cloud sources (still merged as fallback)
 
 * Owlet's account events feed (`GET v2/accounts/{accountId}/events`) polled
-  every `alert_interval` seconds (default 30 s). The request tries the full
-  camera event-type filter first, then a **time-only filter** (all event types
-  in the window, filtered client-side — avoids excluding crying/room-comfort
-  types rejected by the filter parser), then core sound/motion, then
-  unfiltered, remembering the first mode that works. Event kinds are classified
-  from exact type names and, for camera events, from substrings/notes as a
-  fallback.
+  every `alert_interval` seconds (default 30 s). The request probes filter
+  shapes in order: full camera event-type filter, **time-only filter** (all
+  event types in the window, filtered client-side), core sound/motion, then
+  unfiltered. A filter accepted by the API but returning **zero events** is
+  not treated as working (live accounts accept the time-only filter yet return
+  nothing); probing continues until a mode actually returns events, and that
+  mode becomes sticky for later polls. Filter shapes rejected with an API error
+  are skipped on subsequent polls (retried when all modes fail). Event kinds
+  are classified from exact type names and, for camera events, from
+  substrings/notes as a fallback.
 * Recorded-clip events (`cry`/`sound`/`motion`) already fetched by the cloud
   coordinator, when clips exist.
 * Cry-report events (Cry Detection) from `insights.cryReport`, when the report
@@ -204,7 +243,7 @@ where applicable.
   * `Room temperature / humidity / noise weekly minimum`,
     `… weekly maximum`, `… history average` — all values from the camera's
     environment insights, each with a `condition` attribute.
-  * Disabled: `Room environment insight`.
+  * `Room environment insight` (Owlet's written environment summary).
 * **Cry report** (only once Owlet has finalized the night's report) —
   `Cry events` (attributes: `events` list with `start`, `end`,
   `duration_seconds`, `room_temp`, `has_clip`; `clip_count`; `report_date`,

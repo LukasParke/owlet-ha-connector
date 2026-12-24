@@ -402,6 +402,11 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
             "comfort_temperature_max": 25.0,
             "comfort_humidity_min": 30.0,
             "comfort_humidity_max": 65.0,
+            "comfort_illuminance_max": 40.0,
+            "comfort_ideal_temperature_min": 20.5,
+            "comfort_ideal_temperature_max": 22.5,
+            "comfort_ideal_humidity_min": 42.0,
+            "comfort_ideal_humidity_max": 58.0,
         },
     )
     assert result["type"] is FlowResultType.MENU
@@ -461,6 +466,11 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
         "comfort_temperature_max": 25.0,
         "comfort_humidity_min": 30.0,
         "comfort_humidity_max": 65.0,
+        "comfort_illuminance_max": 40.0,
+        "comfort_ideal_temperature_min": 20.5,
+        "comfort_ideal_temperature_max": 22.5,
+        "comfort_ideal_humidity_min": 42.0,
+        "comfort_ideal_humidity_max": 58.0,
     }
     assert entry.state is config_entries.ConfigEntryState.LOADED
     # Reloaded without Ayla: sock entities are no longer provided (HA restores
@@ -728,3 +738,74 @@ async def test_reconfigure_flow_rejects_bad_password(
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_auth"}
+
+
+async def test_options_alerts_temperature_fields_follow_fahrenheit(
+    hass: HomeAssistant,
+):
+    """Temperature options are displayed and entered in Home Assistant's unit."""
+    from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+    from custom_components.owlet_connect.const import (
+        CONF_COMFORT_HUMIDITY_MAX,
+        CONF_COMFORT_HUMIDITY_MIN,
+        CONF_COMFORT_IDEAL_HUMIDITY_MAX,
+        CONF_COMFORT_IDEAL_HUMIDITY_MIN,
+        CONF_COMFORT_IDEAL_TEMPERATURE_MAX,
+        CONF_COMFORT_IDEAL_TEMPERATURE_MIN,
+        CONF_COMFORT_ILLUMINANCE_MAX,
+        CONF_COMFORT_TEMPERATURE_MAX,
+        CONF_COMFORT_TEMPERATURE_MIN,
+        CONF_LIVE_DETECTION,
+        CONF_SOUND_THRESHOLD_DB,
+    )
+
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+    result = await _open_options(hass, entry.entry_id)
+    result = await _options_choose(hass, result["flow_id"], "alerts")
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "alerts"
+
+    defaults: dict[str, object] = {}
+    for marker in result["data_schema"].schema:
+        key = getattr(marker, "schema", None)
+        if isinstance(key, str):
+            default = getattr(marker, "default", None)
+            defaults[key] = default() if callable(default) else default
+    # Sane defaults converted to Fahrenheit (61-79 F safe, 68-72 F ideal).
+    assert defaults[CONF_COMFORT_TEMPERATURE_MIN] == 61.0
+    assert defaults[CONF_COMFORT_TEMPERATURE_MAX] == 79.0
+    assert defaults[CONF_COMFORT_IDEAL_TEMPERATURE_MIN] == 68.0
+    assert defaults[CONF_COMFORT_IDEAL_TEMPERATURE_MAX] == 72.0
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_LIVE_DETECTION: True,
+            CONF_SOUND_THRESHOLD_DB: 50.0,
+            CONF_COMFORT_TEMPERATURE_MIN: 61.0,
+            CONF_COMFORT_TEMPERATURE_MAX: 77.0,
+            CONF_COMFORT_HUMIDITY_MIN: 30.0,
+            CONF_COMFORT_HUMIDITY_MAX: 60.0,
+            CONF_COMFORT_ILLUMINANCE_MAX: 20.0,
+            CONF_COMFORT_IDEAL_TEMPERATURE_MIN: 68.0,
+            CONF_COMFORT_IDEAL_TEMPERATURE_MAX: 72.0,
+            CONF_COMFORT_IDEAL_HUMIDITY_MIN: 40.0,
+            CONF_COMFORT_IDEAL_HUMIDITY_MAX: 60.0,
+        },
+    )
+    assert result["type"] is FlowResultType.MENU
+    result = await _options_choose(hass, result["flow_id"], "save")
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+    # Stored canonical values remain Celsius.
+    assert entry.options[CONF_COMFORT_TEMPERATURE_MIN] == pytest.approx(16.11, abs=0.01)
+    assert entry.options[CONF_COMFORT_TEMPERATURE_MAX] == 25.0
+    assert entry.options[CONF_COMFORT_IDEAL_TEMPERATURE_MIN] == 20.0
+    assert entry.options[CONF_COMFORT_IDEAL_TEMPERATURE_MAX] == pytest.approx(
+        22.22, abs=0.01
+    )
+    assert entry.options[CONF_COMFORT_ILLUMINANCE_MAX] == 20.0

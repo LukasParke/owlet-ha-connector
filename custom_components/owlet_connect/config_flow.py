@@ -9,7 +9,7 @@ from typing import Any, Mapping
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry, ConfigFlowResult, OptionsFlow
-from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -30,6 +30,11 @@ from .const import (
     CONF_CLOUD_INTERVAL,
     CONF_COMFORT_HUMIDITY_MAX,
     CONF_COMFORT_HUMIDITY_MIN,
+    CONF_COMFORT_IDEAL_HUMIDITY_MAX,
+    CONF_COMFORT_IDEAL_HUMIDITY_MIN,
+    CONF_COMFORT_IDEAL_TEMPERATURE_MAX,
+    CONF_COMFORT_IDEAL_TEMPERATURE_MIN,
+    CONF_COMFORT_ILLUMINANCE_MAX,
     CONF_COMFORT_TEMPERATURE_MAX,
     CONF_COMFORT_TEMPERATURE_MIN,
     CONF_ENABLE_AYLA,
@@ -53,6 +58,11 @@ from .const import (
     DEFAULT_CLOUD_INTERVAL,
     DEFAULT_COMFORT_HUMIDITY_MAX,
     DEFAULT_COMFORT_HUMIDITY_MIN,
+    DEFAULT_COMFORT_IDEAL_HUMIDITY_MAX,
+    DEFAULT_COMFORT_IDEAL_HUMIDITY_MIN,
+    DEFAULT_COMFORT_IDEAL_TEMPERATURE_MAX,
+    DEFAULT_COMFORT_IDEAL_TEMPERATURE_MIN,
+    DEFAULT_COMFORT_ILLUMINANCE_MAX,
     DEFAULT_COMFORT_TEMPERATURE_MAX,
     DEFAULT_COMFORT_TEMPERATURE_MIN,
     DEFAULT_ENABLE_AYLA,
@@ -70,12 +80,14 @@ from .const import (
     ENVIRONMENTS,
     MAX_ALERT_INTERVAL,
     MAX_BRIDGE_INTERVAL,
+    MAX_COMFORT_ILLUMINANCE,
     MAX_COMFORT_TEMPERATURE,
     MAX_NATIVE_IDLE_TIMEOUT,
     MAX_SOUND_THRESHOLD_DB,
     MAX_UPDATE_INTERVAL,
     MIN_ALERT_INTERVAL,
     MIN_BRIDGE_INTERVAL,
+    MIN_COMFORT_ILLUMINANCE,
     MIN_COMFORT_TEMPERATURE,
     MIN_NATIVE_IDLE_TIMEOUT,
     MIN_SOUND_THRESHOLD_DB,
@@ -99,6 +111,28 @@ def _float_or(value: Any, default: float) -> float:
         return float(value)
     except (TypeError, ValueError):
         return default
+
+
+def _c_to_f(celsius: float) -> float:
+    return celsius * 9.0 / 5.0 + 32.0
+
+
+def _f_to_c(fahrenheit: float) -> float:
+    return (fahrenheit - 32.0) * 5.0 / 9.0
+
+
+_ALERT_TEMPERATURE_KEYS = (
+    CONF_COMFORT_TEMPERATURE_MIN,
+    CONF_COMFORT_TEMPERATURE_MAX,
+    CONF_COMFORT_IDEAL_TEMPERATURE_MIN,
+    CONF_COMFORT_IDEAL_TEMPERATURE_MAX,
+)
+_ALERT_TEMPERATURE_DEFAULTS = {
+    CONF_COMFORT_TEMPERATURE_MIN: DEFAULT_COMFORT_TEMPERATURE_MIN,
+    CONF_COMFORT_TEMPERATURE_MAX: DEFAULT_COMFORT_TEMPERATURE_MAX,
+    CONF_COMFORT_IDEAL_TEMPERATURE_MIN: DEFAULT_COMFORT_IDEAL_TEMPERATURE_MIN,
+    CONF_COMFORT_IDEAL_TEMPERATURE_MAX: DEFAULT_COMFORT_IDEAL_TEMPERATURE_MAX,
+}
 
 
 def _password_selector() -> selector.TextSelector:
@@ -415,6 +449,41 @@ class OwletConnectOptionsFlow(OptionsFlow):
                 ),
                 DEFAULT_COMFORT_HUMIDITY_MAX,
             ),
+            CONF_COMFORT_ILLUMINANCE_MAX: _float_or(
+                _value(
+                    CONF_COMFORT_ILLUMINANCE_MAX,
+                    DEFAULT_COMFORT_ILLUMINANCE_MAX,
+                ),
+                DEFAULT_COMFORT_ILLUMINANCE_MAX,
+            ),
+            CONF_COMFORT_IDEAL_TEMPERATURE_MIN: _float_or(
+                _value(
+                    CONF_COMFORT_IDEAL_TEMPERATURE_MIN,
+                    DEFAULT_COMFORT_IDEAL_TEMPERATURE_MIN,
+                ),
+                DEFAULT_COMFORT_IDEAL_TEMPERATURE_MIN,
+            ),
+            CONF_COMFORT_IDEAL_TEMPERATURE_MAX: _float_or(
+                _value(
+                    CONF_COMFORT_IDEAL_TEMPERATURE_MAX,
+                    DEFAULT_COMFORT_IDEAL_TEMPERATURE_MAX,
+                ),
+                DEFAULT_COMFORT_IDEAL_TEMPERATURE_MAX,
+            ),
+            CONF_COMFORT_IDEAL_HUMIDITY_MIN: _float_or(
+                _value(
+                    CONF_COMFORT_IDEAL_HUMIDITY_MIN,
+                    DEFAULT_COMFORT_IDEAL_HUMIDITY_MIN,
+                ),
+                DEFAULT_COMFORT_IDEAL_HUMIDITY_MIN,
+            ),
+            CONF_COMFORT_IDEAL_HUMIDITY_MAX: _float_or(
+                _value(
+                    CONF_COMFORT_IDEAL_HUMIDITY_MAX,
+                    DEFAULT_COMFORT_IDEAL_HUMIDITY_MAX,
+                ),
+                DEFAULT_COMFORT_IDEAL_HUMIDITY_MAX,
+            ),
         }
 
     async def async_step_init(
@@ -497,88 +566,109 @@ class OwletConnectOptionsFlow(OptionsFlow):
     async def async_step_alerts(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Edit deterministic live-detection settings."""
+        """Edit deterministic live-detection and comfort settings."""
         pending = self._pending()
+        fahrenheit = (
+            self.hass.config.units.temperature_unit
+            != UnitOfTemperature.CELSIUS
+        )
+
+        def _display_temp(celsius: float) -> float:
+            return round(_c_to_f(celsius)) if fahrenheit else celsius
+
+        def _store_temp(value: Any, fallback_c: float) -> float:
+            number = _float_or(value, _display_temp(fallback_c))
+            if fahrenheit:
+                number = _f_to_c(number)
+            return round(number, 2)
+
         if user_input is not None:
-            pending.update(
-                {
-                    CONF_LIVE_DETECTION: bool(
-                        user_input.get(
-                            CONF_LIVE_DETECTION, DEFAULT_LIVE_DETECTION
-                        )
-                    ),
-                    CONF_SOUND_THRESHOLD_DB: float(
-                        user_input.get(
-                            CONF_SOUND_THRESHOLD_DB,
-                            DEFAULT_SOUND_THRESHOLD_DB,
-                        )
-                    ),
-                    CONF_COMFORT_TEMPERATURE_MIN: float(
-                        user_input.get(
-                            CONF_COMFORT_TEMPERATURE_MIN,
-                            DEFAULT_COMFORT_TEMPERATURE_MIN,
-                        )
-                    ),
-                    CONF_COMFORT_TEMPERATURE_MAX: float(
-                        user_input.get(
-                            CONF_COMFORT_TEMPERATURE_MAX,
-                            DEFAULT_COMFORT_TEMPERATURE_MAX,
-                        )
-                    ),
-                    CONF_COMFORT_HUMIDITY_MIN: float(
-                        user_input.get(
-                            CONF_COMFORT_HUMIDITY_MIN,
-                            DEFAULT_COMFORT_HUMIDITY_MIN,
-                        )
-                    ),
-                    CONF_COMFORT_HUMIDITY_MAX: float(
-                        user_input.get(
-                            CONF_COMFORT_HUMIDITY_MAX,
-                            DEFAULT_COMFORT_HUMIDITY_MAX,
-                        )
-                    ),
-                }
-            )
+            update: dict[str, Any] = {
+                CONF_LIVE_DETECTION: bool(
+                    user_input.get(CONF_LIVE_DETECTION, DEFAULT_LIVE_DETECTION)
+                ),
+                CONF_SOUND_THRESHOLD_DB: _float_or(
+                    user_input.get(CONF_SOUND_THRESHOLD_DB),
+                    DEFAULT_SOUND_THRESHOLD_DB,
+                ),
+                CONF_COMFORT_HUMIDITY_MIN: _float_or(
+                    user_input.get(CONF_COMFORT_HUMIDITY_MIN),
+                    DEFAULT_COMFORT_HUMIDITY_MIN,
+                ),
+                CONF_COMFORT_HUMIDITY_MAX: _float_or(
+                    user_input.get(CONF_COMFORT_HUMIDITY_MAX),
+                    DEFAULT_COMFORT_HUMIDITY_MAX,
+                ),
+                CONF_COMFORT_ILLUMINANCE_MAX: _float_or(
+                    user_input.get(CONF_COMFORT_ILLUMINANCE_MAX),
+                    DEFAULT_COMFORT_ILLUMINANCE_MAX,
+                ),
+                CONF_COMFORT_IDEAL_HUMIDITY_MIN: _float_or(
+                    user_input.get(CONF_COMFORT_IDEAL_HUMIDITY_MIN),
+                    DEFAULT_COMFORT_IDEAL_HUMIDITY_MIN,
+                ),
+                CONF_COMFORT_IDEAL_HUMIDITY_MAX: _float_or(
+                    user_input.get(CONF_COMFORT_IDEAL_HUMIDITY_MAX),
+                    DEFAULT_COMFORT_IDEAL_HUMIDITY_MAX,
+                ),
+            }
+            for key in _ALERT_TEMPERATURE_KEYS:
+                fallback = _ALERT_TEMPERATURE_DEFAULTS[key]
+                update[key] = _store_temp(
+                    user_input.get(key, _display_temp(pending[key])),
+                    fallback,
+                )
+            pending.update(update)
             return await self.async_step_init()
-        schema = vol.Schema(
+
+        temp_min = (
+            _display_temp(MIN_COMFORT_TEMPERATURE)
+            if fahrenheit
+            else MIN_COMFORT_TEMPERATURE
+        )
+        temp_max = (
+            _display_temp(MAX_COMFORT_TEMPERATURE)
+            if fahrenheit
+            else MAX_COMFORT_TEMPERATURE
+        )
+
+        def _temperature_field(key: str) -> tuple[Any, Any]:
+            fallback = _ALERT_TEMPERATURE_DEFAULTS[key]
+            default = _display_temp(
+                _float_or(pending.get(key), fallback)
+            )
+            return (
+                vol.Required(key, default=default),
+                vol.All(
+                    vol.Coerce(float),
+                    vol.Range(min=temp_min, max=temp_max),
+                ),
+            )
+
+        schema_dict: dict[Any, Any] = {
+            vol.Required(
+                CONF_LIVE_DETECTION,
+                default=pending[CONF_LIVE_DETECTION],
+            ): selector.BooleanSelector(),
+            vol.Required(
+                CONF_SOUND_THRESHOLD_DB,
+                default=_float_or(
+                    pending[CONF_SOUND_THRESHOLD_DB],
+                    DEFAULT_SOUND_THRESHOLD_DB,
+                ),
+            ): vol.All(
+                vol.Coerce(float),
+                vol.Range(
+                    min=MIN_SOUND_THRESHOLD_DB,
+                    max=MAX_SOUND_THRESHOLD_DB,
+                ),
+            ),
+        }
+        for key in _ALERT_TEMPERATURE_KEYS:
+            field, validator = _temperature_field(key)
+            schema_dict[field] = validator
+        schema_dict.update(
             {
-                vol.Required(
-                    CONF_LIVE_DETECTION,
-                    default=pending[CONF_LIVE_DETECTION],
-                ): selector.BooleanSelector(),
-                vol.Required(
-                    CONF_SOUND_THRESHOLD_DB,
-                    default=_float_or(
-                        pending[CONF_SOUND_THRESHOLD_DB],
-                        DEFAULT_SOUND_THRESHOLD_DB,
-                    ),
-                ): vol.All(
-                    vol.Coerce(float),
-                    vol.Range(
-                        min=MIN_SOUND_THRESHOLD_DB,
-                        max=MAX_SOUND_THRESHOLD_DB,
-                    ),
-                ),
-                vol.Required(
-                    CONF_COMFORT_TEMPERATURE_MIN,
-                    default=pending[CONF_COMFORT_TEMPERATURE_MIN],
-                ): vol.All(
-                    vol.Coerce(float),
-                    vol.Range(
-                        min=MIN_COMFORT_TEMPERATURE,
-                        max=MAX_COMFORT_TEMPERATURE,
-                    ),
-                ),
-                vol.Required(
-                    CONF_COMFORT_TEMPERATURE_MAX,
-                    default=pending[CONF_COMFORT_TEMPERATURE_MAX],
-                ): vol.All(
-                    vol.Coerce(float),
-                    vol.Range(
-                        min=MIN_COMFORT_TEMPERATURE,
-                        max=MAX_COMFORT_TEMPERATURE,
-                    ),
-                ),
                 vol.Required(
                     CONF_COMFORT_HUMIDITY_MIN,
                     default=pending[CONF_COMFORT_HUMIDITY_MIN],
@@ -587,9 +677,29 @@ class OwletConnectOptionsFlow(OptionsFlow):
                     CONF_COMFORT_HUMIDITY_MAX,
                     default=pending[CONF_COMFORT_HUMIDITY_MAX],
                 ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=100.0)),
+                vol.Required(
+                    CONF_COMFORT_ILLUMINANCE_MAX,
+                    default=pending[CONF_COMFORT_ILLUMINANCE_MAX],
+                ): vol.All(
+                    vol.Coerce(float),
+                    vol.Range(
+                        min=MIN_COMFORT_ILLUMINANCE,
+                        max=MAX_COMFORT_ILLUMINANCE,
+                    ),
+                ),
+                vol.Required(
+                    CONF_COMFORT_IDEAL_HUMIDITY_MIN,
+                    default=pending[CONF_COMFORT_IDEAL_HUMIDITY_MIN],
+                ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=100.0)),
+                vol.Required(
+                    CONF_COMFORT_IDEAL_HUMIDITY_MAX,
+                    default=pending[CONF_COMFORT_IDEAL_HUMIDITY_MAX],
+                ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=100.0)),
             }
         )
-        return self.async_show_form(step_id="alerts", data_schema=schema)
+        return self.async_show_form(
+            step_id="alerts", data_schema=vol.Schema(schema_dict)
+        )
 
     async def async_step_native(
         self, user_input: dict[str, Any] | None = None

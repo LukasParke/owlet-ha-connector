@@ -151,6 +151,7 @@ ALERT_BINARY_SPECS: tuple[AlertBinarySpec, ...] = (
             "temperature_low",
             "humidity_high",
             "humidity_low",
+            "illuminance_high",
             "room_comfort",
         ),
         BinarySensorDeviceClass.PROBLEM,
