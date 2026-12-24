@@ -82,6 +82,21 @@ def _h264_file_to_jpeg(path: Any) -> bytes | None:
     return None
 
 
+def _h264_bytes_to_jpeg(data: bytes) -> bytes | None:
+    """Decode one cached Annex-B keyframe to JPEG without HTTP/MPEG-TS overhead."""
+    try:
+        import av  # type: ignore[import-not-found]
+        from PIL import Image  # type: ignore[import-not-found]  # noqa: F401
+    except Exception:  # noqa: BLE001 - optional dependencies
+        return None
+    try:
+        with av.open(io.BytesIO(data), format="h264") as container:
+            return _frame_to_jpeg(container)
+    except Exception:  # noqa: BLE001 - decoding is best effort
+        _LOGGER.debug("Could not decode the cached live keyframe", exc_info=True)
+    return None
+
+
 def _live_url_to_jpeg(url: str) -> bytes | None:
     """Grab one frame from a live RTSP/HTTP(S) stream (blocking; run in executor)."""
     try:
@@ -118,6 +133,7 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
         self._image_cache: tuple[tuple[Any, ...], bytes] | None = None
         self._native_image_cache: tuple[float, bytes] | None = None
         self._live_image_cache: tuple[float, bytes] | None = None
+        self._live_snapshot_lock = asyncio.Lock()
         self._native_snapshot_lock = asyncio.Lock()
         self._audio_url_cache: tuple[float, str | None] | None = None
 
@@ -395,26 +411,46 @@ class OwletClipCamera(CoordinatorEntity[OwletCloudCoordinator], Camera):
                 return image
         if manager is not None and manager.stream_available and self.hass is not None:
             # A live stream may already be active (either a viewer or the
-            # keep-warm producer); snapshot_capture refuses while streaming, so
-            # grab a frame from the warm loopback source instead. A short cache
-            # absorbs repeated thumbnail requests from dashboards.
+            # keep-warm producer); snapshot_capture refuses while streaming.
+            # Decode the loopback server's newest cached SPS/PPS/IDR in-process
+            # first (no HTTP/MPEG-TS demux round trip); fall back to grabbing a
+            # frame from the loopback URL. A short cache plus a lock coalesces
+            # repeated dashboard thumbnail requests.
             cached = self._live_image_cache
             if cached is not None and time.monotonic() - cached[0] < 2.0:
                 return cached[1]
-            try:
-                native_source = await manager.async_get_stream_source()
-                if native_source:
-                    jpeg = await asyncio.wait_for(
-                        self.hass.async_add_executor_job(
-                            _live_url_to_jpeg, native_source
-                        ),
-                        timeout=LIVE_SNAPSHOT_TIMEOUT,
-                    )
+            async with self._live_snapshot_lock:
+                cached = self._live_image_cache
+                if cached is not None and time.monotonic() - cached[0] < 2.0:
+                    return cached[1]
+                keyframe = getattr(manager, "latest_stream_keyframe", None)
+                if keyframe:
+                    try:
+                        jpeg = await asyncio.wait_for(
+                            self.hass.async_add_executor_job(
+                                _h264_bytes_to_jpeg, keyframe
+                            ),
+                            timeout=LIVE_SNAPSHOT_TIMEOUT,
+                        )
+                    except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                        jpeg = None
                     if jpeg:
                         self._live_image_cache = (time.monotonic(), jpeg)
                         return jpeg
-            except Exception:  # noqa: BLE001
-                pass
+                try:
+                    native_source = await manager.async_get_stream_source()
+                    if native_source:
+                        jpeg = await asyncio.wait_for(
+                            self.hass.async_add_executor_job(
+                                _live_url_to_jpeg, native_source
+                            ),
+                            timeout=LIVE_SNAPSHOT_TIMEOUT,
+                        )
+                        if jpeg:
+                            self._live_image_cache = (time.monotonic(), jpeg)
+                            return jpeg
+                except Exception:  # noqa: BLE001
+                    pass
 
         # 2) Live JPEG from the bridge (fast HTTP snapshot of the live stream).
         bridge = self._runtime.bridge

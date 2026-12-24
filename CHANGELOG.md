@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.0]
+- **Performance, buffering & faster loading review:**
+  - **Startup and refresh concurrency:** initial Ayla and bridge refreshes now overlap the cloud's first refresh; the alert refresh and native runtime prepare/prewarm overlap remaining startup work and platform setup; the native keep-warm session starts as soon as the camera profiles are known. The duplicate account fetch at setup was removed (the cloud's parallel resource fetch already retrieves it).
+  - **Parallel cloud/bridge requests:** static cloud resources (account, profiles, services, devices) are fetched concurrently; per-profile insights, sleep window and sleep sessions run concurrently, and clip lists are prefetched in the same round trip when the camera service is known; bridge `/api/cameras` and `/api/vitals` are polled concurrently.
+  - **Leaner loopback fan-out:** queued MPEG-TS payloads are coalesced into one socket write/drain per burst and the subscriber queue-get task is reused instead of recreated per frame. H.264 NAL scanning now uses C-level `bytes.find` instead of a per-byte Python loop (benchmark: 150 60 KB frames ~4 ms instead of ~1.57 s), removing significant event-loop CPU and scheduling jitter during live playback.
+  - **Faster still images while streaming:** the camera decodes the loopback server's newest cached SPS/PPS/IDR Annex-B keyframe directly in-process (with a lock and short cache) instead of opening an HTTP/MPEG-TS demux connection; the URL path remains as fallback.
+- Tests: 266 tests.
+
 ## [0.10.3]
 - **Live view stays connected across producer stalls/reconnects.** Long helper/relay outages no longer make Home Assistant's stream worker reject the stream for a >30 s timestamp discontinuity and fall back to the camera's still frame:
   - The muxer now maintains a shared media timeline offset: any gap between producer events longer than 2 s is capped to 2 s for both video and audio, preserving A/V sync and keeping every DTS step far below HA's 30 s limit. Short hiccups resync after 1 s instead of 2 s.

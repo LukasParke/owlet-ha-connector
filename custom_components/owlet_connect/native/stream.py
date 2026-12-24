@@ -79,6 +79,7 @@ class H264LoopbackServer:
         self._parameter_sets: dict[int, bytes] = {}
         self._gop: list[bytes] = []
         self._gop_bytes = 0
+        self._latest_keyframe: bytes | None = None
         self._healthy = False
         self._stopping = False
         self._audio_enabled = audio_enabled
@@ -104,6 +105,11 @@ class H264LoopbackServer:
     def overflow_disconnects(self) -> int:
         """Return how many local consumers were dropped for queue overflow."""
         return self._overflow_disconnects
+
+    @property
+    def latest_keyframe(self) -> bytes | None:
+        """Return the latest Annex-B SPS/PPS/IDR for fast in-process stills."""
+        return self._latest_keyframe
 
     @property
     def url(self) -> str | None:
@@ -156,10 +162,12 @@ class H264LoopbackServer:
         is_idr = 5 in nal_types
         if is_idr:
             bootstrap = _unique_parameter_sets(self._parameter_sets, nal_types)
+            keyframe = b"".join((*bootstrap, frame))
             payload = self._muxer.mux_access_unit(
-                b"".join((*bootstrap, frame)),
+                keyframe,
                 random_access=True,
             )
+            self._latest_keyframe = keyframe
             self._gop = [payload]
             self._gop_bytes = len(payload)
             self._healthy = 7 in self._parameter_sets and 8 in self._parameter_sets
@@ -264,6 +272,7 @@ class H264LoopbackServer:
         self._parameter_sets.clear()
         self._gop.clear()
         self._gop_bytes = 0
+        self._latest_keyframe = None
         self._healthy = False
         self._muxer.reset()
 
@@ -320,22 +329,37 @@ class H264LoopbackServer:
                 writer.write(b"".join(self._gop))
             await writer.drain()
             disconnect_task = asyncio.create_task(reader.read())
+            frame_task = asyncio.create_task(queue.get())
             while True:
-                frame_task = asyncio.create_task(queue.get())
                 done, _pending = await asyncio.wait(
                     (frame_task, disconnect_task),
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if disconnect_task in done:
                     frame_task.cancel()
+                    frame_task = None
                     break
                 frame = frame_task.result()
                 frame_task = None
                 if frame is None:
                     break
-                writer.write(frame)
+                # Coalesce queued payloads into one socket write/drain. This
+                # absorbs jittery producer bursts and keeps the event loop
+                # overhead low under load.
+                chunks = [frame]
+                closing = False
+                while not queue.empty():
+                    extra = queue.get_nowait()
+                    if extra is None:
+                        closing = True
+                        break
+                    chunks.append(extra)
+                writer.write(chunks[0] if len(chunks) == 1 else b"".join(chunks))
                 async with asyncio.timeout(_CLIENT_WRITE_TIMEOUT):
                     await writer.drain()
+                if closing:
+                    break
+                frame_task = asyncio.create_task(queue.get())
         except (ConnectionError, TimeoutError, asyncio.CancelledError):
             pass
         finally:
@@ -828,21 +852,21 @@ def _encode_pcr(pts: int) -> bytes:
 
 
 def _annex_b_nal_types(data: bytes) -> frozenset[int]:
-    """Return H.264 NAL types without decoding the access unit."""
+    """Return H.264 NAL types without decoding the access unit.
+
+    ``bytes.find`` runs in C: scanning each 1080p access unit byte-by-byte in
+    Python would burn event-loop CPU every video frame (15 times per second)
+    and add scheduling jitter to the loopback stream.
+    """
     found: set[int] = set()
-    index = 0
     length = len(data)
-    while index + 3 < length:
-        prefix = 0
-        if data[index : index + 3] == b"\x00\x00\x01":
-            prefix = 3
-        elif data[index : index + 4] == b"\x00\x00\x00\x01":
-            prefix = 4
-        if prefix:
-            nal = index + prefix
-            if nal < length:
-                found.add(data[nal] & 0x1F)
-            index = nal + 1
-        else:
-            index += 1
+    index = 0
+    while True:
+        start = data.find(b"\x00\x00\x01", index)
+        if start < 0:
+            break
+        nal = start + 3
+        if nal < length:
+            found.add(data[nal] & 0x1F)
+        index = nal + 1
     return frozenset(found)

@@ -116,8 +116,15 @@ class OwletBridgeCoordinator(DataUpdateCoordinator[BridgeData]):
         rtsp_port = DEFAULT_RTSP_PORT
         http_port = None
         webrtc_port = None
+        # Both bridge endpoints are independent; poll them in one round trip.
+        cameras_payload, vitals_payload = await asyncio.gather(
+            self._async_get_json("/api/cameras"),
+            self._async_get_json("/api/vitals", params={"units": "metric"}),
+            return_exceptions=True,
+        )
         try:
-            cameras_payload = await self._async_get_json("/api/cameras")
+            if isinstance(cameras_payload, BaseException):
+                raise cameras_payload
         except UpdateFailed as err:
             if previous is not None and previous.cameras:
                 _LOGGER.debug("Bridge cameras refresh failed; using cached list: %s", err)
@@ -145,36 +152,34 @@ class OwletBridgeCoordinator(DataUpdateCoordinator[BridgeData]):
             dict(previous.vitals) if previous is not None else {}
         )
         error: str | None = None
-        try:
-            vitals_payload = await self._async_get_json(
-                "/api/vitals", params={"units": "metric"}
-            )
-        except UpdateFailed as err:
-            error = str(err)
-            _LOGGER.debug("Bridge vitals refresh failed: %s", err)
-        else:
-            if isinstance(vitals_payload, dict):
-                devices = vitals_payload.get("devices")
-                if isinstance(devices, list):
-                    fresh: dict[str, dict[str, Any]] = {}
-                    for device in devices:
-                        if not isinstance(device, dict):
-                            continue
-                        name = device.get("name") or device.get("dsn")
-                        sensors = device.get("sensors")
-                        if not isinstance(name, str) or not isinstance(sensors, dict):
-                            continue
-                        # Camera room sensors are published with kind "cam";
-                        # accept any device whose sensors look like camera
-                        # telemetry too (sock entries carry vitals instead).
-                        if device.get("kind") not in (None, "cam"):
-                            continue
-                        fresh[name] = {
-                            "sensors": sensors,
-                            "ts": device.get("ts"),
-                            "kind": device.get("kind"),
-                        }
-                    vitals = fresh
+        if isinstance(vitals_payload, BaseException):
+            if isinstance(vitals_payload, UpdateFailed):
+                error = str(vitals_payload)
+                _LOGGER.debug("Bridge vitals refresh failed: %s", vitals_payload)
+            else:
+                raise vitals_payload
+        elif isinstance(vitals_payload, dict):
+            devices = vitals_payload.get("devices")
+            if isinstance(devices, list):
+                fresh: dict[str, dict[str, Any]] = {}
+                for device in devices:
+                    if not isinstance(device, dict):
+                        continue
+                    name = device.get("name") or device.get("dsn")
+                    sensors = device.get("sensors")
+                    if not isinstance(name, str) or not isinstance(sensors, dict):
+                        continue
+                    # Camera room sensors are published with kind "cam";
+                    # accept any device whose sensors look like camera
+                    # telemetry too (sock entries carry vitals instead).
+                    if device.get("kind") not in (None, "cam"):
+                        continue
+                    fresh[name] = {
+                        "sensors": sensors,
+                        "ts": device.get("ts"),
+                        "kind": device.get("kind"),
+                    }
+                vitals = fresh
 
         return BridgeData(
             cameras=cameras,

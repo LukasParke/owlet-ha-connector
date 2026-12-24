@@ -247,6 +247,27 @@ async def test_native_runtime_camera_sensors_and_probe(hass: HomeAssistant, aioc
         assert manager.capture_calls == 0
         assert live_grab.call_count == 1
         assert live_grab.call_args[0][0] == "http://127.0.0.1:9999/owlet-cam.ts"
+
+    # Fast path: the loopback server's cached SPS/PPS/IDR is decoded directly
+    # in-process without opening a second HTTP/TS connection.
+    camera._live_image_cache = None
+    manager.latest_stream_keyframe = b"\x00\x00\x00\x01\x65raw-keyframe"
+    with (
+        patch(
+            "custom_components.owlet_connect.camera._h264_bytes_to_jpeg",
+            return_value=b"\xff\xd8\xff\xe0fast\xff\xd9",
+        ) as fast_decode,
+        patch(
+            "custom_components.owlet_connect.camera._live_url_to_jpeg",
+            return_value=b"\xff\xd8\xff\xe0unused\xff\xd9",
+        ) as live_grab_unused,
+    ):
+        fast_image = await camera.async_camera_image()
+        assert fast_image == b"\xff\xd8\xff\xe0fast\xff\xd9"
+        assert fast_decode.call_count == 1
+        assert fast_decode.call_args[0][0] == manager.latest_stream_keyframe
+        assert live_grab_unused.call_count == 0
+    del manager.latest_stream_keyframe
     manager.snapshot.stream_active = False
 
     diag = await async_get_config_entry_diagnostics(hass, entry)
@@ -280,3 +301,29 @@ async def test_native_runtime_disabled_in_options(hass: HomeAssistant, aioclient
     assert entry.runtime_data.native_managers == {}
     assert hass.states.get("camera.owlet_emma_camera") is None
     assert hass.states.get("sensor.owlet_emma_native_video_status") is None
+
+
+def test_h264_bytes_to_jpeg_decodes_annex_b_keyframe():
+    import io
+
+    import av
+
+    from custom_components.owlet_connect.camera import _h264_bytes_to_jpeg
+
+    assert _h264_bytes_to_jpeg(b"not h264") is None
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="h264") as container:
+        stream = container.add_stream("libx264", rate=1)
+        stream.width = 64
+        stream.height = 48
+        stream.pix_fmt = "yuv420p"
+        stream.options = {"preset": "ultrafast", "tune": "zerolatency"}
+        frame = av.VideoFrame(64, 48, "yuv420p")
+        for plane in frame.planes:
+            plane.update(b"\x80" * plane.buffer_size)
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    jpeg = _h264_bytes_to_jpeg(buffer.getvalue())
+    assert jpeg is not None and jpeg.startswith(b"\xff\xd8\xff")

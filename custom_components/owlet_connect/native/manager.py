@@ -334,6 +334,11 @@ class OwletRuntimeManager:
         """Return how many local stream consumers were dropped as slow."""
         return self._stream_server.overflow_disconnects
 
+    @property
+    def latest_stream_keyframe(self) -> bytes | None:
+        """Return the newest Annex-B keyframe cached by the loopback server."""
+        return self._stream_server.latest_keyframe
+
     def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Register a synchronous state listener."""
         self._listeners.add(listener)

@@ -62,8 +62,12 @@ Dream app archive containing x86_64 libraries).
   memory for 10 minutes, removing an HTTPS round trip from stream start and
   snapshot requests.
 * **Fast stills while streaming.** When the native stream is active/warm,
-  still-image requests decode a frame from the loopback source (2 s cache)
-  instead of opening a separate snapshot session.
+  still-image requests decode the loopback server's newest cached SPS/PPS/IDR
+  keyframe directly in-process (with a per-camera lock and 2 s cache),
+  avoiding both a separate camera snapshot session and an HTTP/MPEG-TS demux
+  round trip. The loopback URL remains as a fallback. The loopback server also
+  coalesces queued MPEG-TS payloads into single writes and scans NAL types
+  with C-level `bytes.find`, keeping event-loop CPU low during playback.
 * **Optional lower-latency HLS settings** in `configuration.yaml` (global to
   Home Assistant's stream component; defaults are `ll_hls: true`,
   `part_duration: 1`, `segment_duration: 6`):

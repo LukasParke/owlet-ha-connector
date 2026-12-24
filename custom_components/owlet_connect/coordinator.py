@@ -493,54 +493,95 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         )
         debug: dict[str, Any] = {}
 
-        insights: Any = None
-        window: Any = None
-        sessions: Any = None
+        async def _load_insights() -> tuple[Any, OwletApiError | None]:
+            try:
+                return (
+                    await self._async_fetch_insights(
+                        profile_id,
+                        time_zone=time_zone,
+                        temperature_unit=temperature_unit,
+                        today=today,
+                        debug=debug,
+                    ),
+                    None,
+                )
+            except OwletAuthError:
+                raise
+            except OwletApiError as err:
+                return None, err
 
-        try:
-            insights = await self._async_fetch_insights(
-                profile_id,
-                time_zone=time_zone,
-                temperature_unit=temperature_unit,
-                today=today,
-                debug=debug,
+        async def _load_window() -> tuple[Any, OwletApiError | None]:
+            try:
+                return await self.client.async_get_sleep_window(profile_id), None
+            except OwletAuthError:
+                raise
+            except OwletApiError as err:
+                return None, err
+
+        async def _load_sessions() -> tuple[Any, OwletApiError | None]:
+            try:
+                return (
+                    await self.client.async_get_sleep_sessions(
+                        profile_id,
+                        time_zone=time_zone,
+                        start_date=today - timedelta(days=2),
+                        end_date=today,
+                    ),
+                    None,
+                )
+            except OwletAuthError:
+                raise
+            except OwletApiError as err:
+                return None, err
+
+        # The three profile endpoints are independent. When the camera service
+        # is already known from the static resources, start the clip request in
+        # the same round trip as well.
+        prefetch_clips = self.clips_enabled and camera_info is not None
+        pending: list[Any] = [_load_insights(), _load_window(), _load_sessions()]
+        if prefetch_clips:
+            pending.append(
+                self._async_fetch_clips(
+                    profile_id, time_zone=time_zone, today=today, debug=debug
+                )
             )
-        except OwletAuthError:
-            raise
-        except OwletApiError as err:
+        fetched = await asyncio.gather(*pending, return_exceptions=True)
+        for item in fetched:
+            if isinstance(item, BaseException):
+                raise item
+
+        insights, insights_error = fetched[0]
+        if insights_error is not None:
             _LOGGER.warning(
-                "Could not fetch insights for profile %s: %s", profile_id, err
+                "Could not fetch insights for profile %s: %s",
+                profile_id,
+                insights_error,
             )
-            debug["insights_error"] = str(err)
+            debug["insights_error"] = str(insights_error)
             insights = previous_raw.get("insights")
         if isinstance(insights, dict):
             debug["insights_keys"] = sorted(str(key) for key in insights)
 
-        try:
-            window = await self.client.async_get_sleep_window(profile_id)
-        except OwletAuthError:
-            raise
-        except OwletApiError as err:
-            _LOGGER.debug("Could not fetch sleep window for %s: %s", profile_id, err)
-            debug["sleep_window_error"] = str(err)
+        window, window_error = fetched[1]
+        if window_error is not None:
+            _LOGGER.debug(
+                "Could not fetch sleep window for %s: %s", profile_id, window_error
+            )
+            debug["sleep_window_error"] = str(window_error)
             window = previous_raw.get("sleep_window")
         else:
             debug["sleep_window"] = (
                 "ok" if isinstance(window, dict) and window else "unavailable"
             )
 
-        try:
-            sessions = await self.client.async_get_sleep_sessions(
+        sessions, sessions_error = fetched[2]
+        if sessions_error is not None:
+            _LOGGER.debug(
+                "Could not fetch sleep sessions for %s: %s",
                 profile_id,
-                time_zone=time_zone,
-                start_date=today - timedelta(days=2),
-                end_date=today,
+                sessions_error,
             )
-        except OwletAuthError:
-            raise
-        except OwletApiError as err:
-            _LOGGER.debug("Could not fetch sleep sessions for %s: %s", profile_id, err)
-            debug["sleep_sessions_error"] = str(err)
+            debug["sleep_sessions_error"] = str(sessions_error)
             sessions = previous_raw.get("sleep_sessions")
         else:
             days = (
@@ -563,11 +604,13 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         clip_raw: list[dict[str, Any]] = []
         clip_source: str | None = None
         if self.clips_enabled and has_camera:
-            result = await self._async_fetch_clips(
-                profile_id, time_zone=time_zone, today=today, debug=debug
-            )
-            if result is not None:
-                clips, clip_raw, clip_source = result
+            clips_result: Any = fetched[3] if prefetch_clips else None
+            if not prefetch_clips:
+                clips_result = await self._async_fetch_clips(
+                    profile_id, time_zone=time_zone, today=today, debug=debug
+                )
+            if clips_result is not None:
+                clips, clip_raw, clip_source = clips_result
             elif previous is not None:
                 clips = previous.clips
                 clip_raw = previous.raw.get("clips") or []
@@ -633,49 +676,69 @@ class OwletCloudCoordinator(DataUpdateCoordinator[OwletCloudData]):
         )
         resources_ok = True
         if refresh_resources:
-            try:
-                account = await self.client.async_get_account()
-            except OwletAuthError as err:
-                raise ConfigEntryAuthFailed(str(err)) from err
-            except (OwletAccountNotFoundError, OwletApiError) as err:
-                # The account record is informational only; the account id is
-                # the Firebase UID, so carry on without it.
-                _LOGGER.warning("Could not fetch the Owlet account record: %s", err)
-                cloud_debug["account_error"] = str(err)
-                account = previous_account
+            # Static resources are independent; fetch them concurrently so
+            # setup and the 30-minute refresh are bounded by one round trip.
+            (
+                account_result,
+                profiles_result,
+                services_result,
+                devices_result,
+            ) = await asyncio.gather(
+                self.client.async_get_account(),
+                self.client.async_get_profiles(),
+                self.client.async_get_services(),
+                self.client.async_get_devices(),
+                return_exceptions=True,
+            )
+            results = (
+                account_result,
+                profiles_result,
+                services_result,
+                devices_result,
+            )
+            for result in results:
+                if isinstance(result, OwletAuthError):
+                    raise ConfigEntryAuthFailed(str(result)) from result
+                if isinstance(result, BaseException) and not isinstance(
+                    result, (OwletAccountNotFoundError, OwletApiError)
+                ):
+                    raise result
 
-            try:
-                profiles = await self.client.async_get_profiles()
-            except OwletAuthError as err:
-                raise ConfigEntryAuthFailed(str(err)) from err
-            except OwletApiError as err:
+            if isinstance(account_result, BaseException):
+                _LOGGER.warning(
+                    "Could not fetch the Owlet account record: %s", account_result
+                )
+                cloud_debug["account_error"] = str(account_result)
+                account = previous_account
+            else:
+                account = account_result
+
+            if isinstance(profiles_result, BaseException):
                 _LOGGER.warning(
                     "Could not fetch Owlet profiles (%s); keeping %d previous profile(s)",
-                    err,
+                    profiles_result,
                     len(previous_profiles),
                 )
-                cloud_debug["profiles_error"] = str(err)
+                cloud_debug["profiles_error"] = str(profiles_result)
                 profiles = previous_profiles
                 resources_ok = False
+            else:
+                profiles = profiles_result
 
-            try:
-                services = await self.client.async_get_services()
-            except OwletAuthError as err:
-                raise ConfigEntryAuthFailed(str(err)) from err
-            except OwletApiError as err:
-                _LOGGER.warning("Could not fetch Owlet services: %s", err)
-                cloud_debug["services_error"] = str(err)
+            if isinstance(services_result, BaseException):
+                _LOGGER.warning("Could not fetch Owlet services: %s", services_result)
+                cloud_debug["services_error"] = str(services_result)
                 services = previous_services
                 resources_ok = False
+            else:
+                services = services_result
 
-            try:
-                devices = await self.client.async_get_devices()
-            except OwletAuthError as err:
-                raise ConfigEntryAuthFailed(str(err)) from err
-            except OwletApiError as err:
-                _LOGGER.warning("Could not fetch Owlet devices: %s", err)
-                cloud_debug["devices_error"] = str(err)
+            if isinstance(devices_result, BaseException):
+                _LOGGER.warning("Could not fetch Owlet devices: %s", devices_result)
+                cloud_debug["devices_error"] = str(devices_result)
                 devices = previous_devices
+            else:
+                devices = devices_result
 
             if resources_ok:
                 self._resources_refreshed_at = dt_util.utcnow()

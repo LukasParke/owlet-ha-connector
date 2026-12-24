@@ -250,7 +250,7 @@ custom_components/owlet_connect/
   diagnostics.py     redacted diagnostics
 scripts/owlet_cli.py standalone probe
 tests/               pytest suite (extract, specs, detectors, api, aws, ayla, native
-                     runtime, audio, alerts, live detections, comfort/safety evaluation, split HA integration domains, CLI); 263 tests
+                     runtime, audio, alerts, live detections, comfort/safety evaluation, split HA integration domains, CLI); 266 tests
 docs/                entities, architecture, native runtime, troubleshooting
 ```
 

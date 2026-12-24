@@ -511,3 +511,39 @@ def test_muxer_caps_long_producer_stalls_below_ha_timestamp_limit() -> None:
     assert abs(outage_video_gap - outage_audio_gap) < 0.3 * 90_000
     assert max(video_gaps) < 30 * 90_000
     assert max(audio_gaps) < 30 * 90_000
+
+
+async def test_loopback_server_tracks_latest_keyframe_for_fast_stills(
+    socket_enabled: None,
+) -> None:
+    server = H264LoopbackServer(
+        on_first_client=_noop,
+        on_last_client=_noop,
+        audio_enabled=True,
+    )
+    assert server.latest_keyframe is None
+    await server.async_publish(PFRAME)
+    assert server.latest_keyframe is None
+
+    await server.async_publish(SPS + PPS + IDR)
+    assert server.latest_keyframe == SPS + PPS + IDR
+    await server.async_publish(PFRAME)
+    assert server.latest_keyframe == SPS + PPS + IDR
+
+    server.reset_media()
+    assert server.latest_keyframe is None
+    await server.async_publish(SPS + PPS + IDR)
+    assert server.latest_keyframe == SPS + PPS + IDR
+    await server.async_stop()
+
+
+def test_annex_b_nal_types_uses_start_codes_and_ignores_non_h264() -> None:
+    # 3-byte and 4-byte start codes, plus a slice 1 (non-IDR) and slice 5.
+    data = b"junk\x00\x00\x01\x67sps\x00\x00\x00\x01\x68pps\x00\x00\x01\x65idr"
+    assert _annex_b_nal_types(data) == {5, 7, 8}
+    assert _annex_b_nal_types(b"junk\x00\x00\x01\x41p") == {1}
+    assert _annex_b_nal_types(b"\x00\x00\x01") == set()
+    assert _annex_b_nal_types(b"not-h264-at-all") == set()
+    # Large frame with trailing NAL: must still find the final NAL quickly.
+    large = b"\x00\x00\x00\x01\x65" + b"\x11" * 200_000 + b"\x00\x00\x01\x41x"
+    assert _annex_b_nal_types(large) == {1, 5}
