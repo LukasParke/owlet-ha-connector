@@ -87,9 +87,18 @@ Dream app archive containing x86_64 libraries).
   self-describing ADTS/LOAS frames are passed through regardless of the codec
   ID they advertise; bare AAC access units get the ADTS header the Owlet apps
   use.
+* **Smooth timestamps for jittery delivery.** Frames reach Home Assistant
+  through the camera's P2P/relay connection and (on x86_64) an emulated helper,
+  so raw arrival times can be bursty. Before MPEG-TS packetization the muxer
+  reclocks video PTS from an adaptive 15 fps phase-locked loop, follows the ADTS
+  sample clock for audio (splitting concatenated ADTS frames into separate PES
+  packets), and emits PCR at least every 50 ms. This keeps HLS/WebRTC playback
+  smooth without accumulating A/V drift.
 * `audio_status` is exposed on the camera entity (`streaming` when frames are
   arriving) and in `sensor.owlet_<name>_native_video_status` / diagnostics;
-  audio failures are isolated and never stop the video track.
+  audio failures are isolated and never stop the video track. Diagnostics also
+  report rolling `stream_fps`, `stream_max_frame_gap_ms`, `audio_fps` and
+  `audio_max_frame_gap_ms` under `native.managers[]`.
 * **Audio-only stream.** With native audio enabled, the loopback server also
   serves `/owlet-cam.aac` (raw ADTS/LOAS AAC, no video). Home Assistant
   proxies it at the authenticated path

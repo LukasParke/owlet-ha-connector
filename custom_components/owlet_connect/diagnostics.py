@@ -204,9 +204,13 @@ async def async_get_config_entry_diagnostics(
                 "stream_healthy": snap.stream_healthy,
                 "stream_active": snap.stream_active,
                 "stream_frames": snap.stream_frames,
+                "stream_fps": snap.stream_fps,
+                "stream_max_frame_gap_ms": snap.stream_max_frame_gap_ms,
                 "stream_reconnect_count": snap.stream_reconnect_count,
                 "audio_status": snap.audio_status,
                 "audio_frames": snap.audio_frames,
+                "audio_fps": snap.audio_fps,
+                "audio_max_frame_gap_ms": snap.audio_max_frame_gap_ms,
                 "audio_bytes": snap.audio_bytes,
                 "audio_codec_id": (
                     f"0x{snap.audio_codec_id:04x}"

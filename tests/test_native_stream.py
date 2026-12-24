@@ -304,3 +304,146 @@ def _assert_transport_stream(payload: bytes) -> None:
 
 def _packet_pid(packet: bytes) -> int:
     return ((packet[1] & 0x1F) << 8) | packet[2]
+
+
+
+def _pes_pts_values(payload: bytes, *, pid: int) -> list[int]:
+    """Return PTS values from first TS packets of PES starts for one PID."""
+    values: list[int] = []
+    for offset in range(0, len(payload) - 187, 188):
+        packet = payload[offset : offset + 188]
+        if packet[0] != 0x47 or _packet_pid(packet) != pid:
+            continue
+        adaptation_control = (packet[3] >> 4) & 0x03
+        cursor = 4
+        if adaptation_control & 0x02:
+            cursor += 1 + packet[4]
+        if adaptation_control == 0x02 or cursor >= 188:
+            continue
+        pes = packet[cursor:]
+        if not pes.startswith(b"\x00\x00\x01"):
+            continue
+        if (pes[7] & 0x80) == 0:
+            continue
+        pts_bytes = pes[9:14]
+        pts = (
+            ((pts_bytes[0] >> 1) & 0x07) << 30
+            | pts_bytes[1] << 22
+            | ((pts_bytes[2] >> 1) & 0x7F) << 15
+            | pts_bytes[3] << 7
+            | (pts_bytes[4] >> 1)
+        )
+        values.append(pts)
+    return values
+
+
+def test_muxer_reclocks_bursty_video_timestamps_without_visual_jumps() -> None:
+    """Bursty helper/relay delivery must not turn into 2 ms / 200 ms PTS jumps."""
+    clock = {"now": 0.0}
+    muxer = _MpegTsMuxer(clock=lambda: clock["now"])
+    output = bytearray()
+    # 45 frames: bursts of three every 200 ms (15 fps average, highly jittery).
+    for index in range(45):
+        burst, offset = divmod(index, 3)
+        clock["now"] = burst * 0.2 + offset * 0.002
+        random_access = index == 0 or index % 15 == 0
+        output += muxer.mux_access_unit(
+            SPS + PPS + IDR if random_access else PFRAME,
+            random_access=random_access,
+        )
+    pts = _pes_pts_values(bytes(output), pid=0x100)
+    assert len(pts) == 45
+    diffs = [pts[index + 1] - pts[index] for index in range(len(pts) - 1)]
+    # Smooth ~15 fps spacing despite 2 ms bursts separated by ~196 ms gaps.
+    assert min(diffs) > 4500  # > 50 ms
+    assert max(diffs) < 8000  # < 89 ms
+    # No accumulating clock drift over this short window.
+    expected = int(clock["now"] * 90_000)
+    assert abs((pts[-1] - pts[0]) - expected) < 90_000 * 0.2
+
+
+def test_muxer_audio_pts_follows_adts_sample_clock_and_splits_frames() -> None:
+    clock = {"now": 0.0}
+    muxer = _MpegTsMuxer(audio_enabled=True, clock=lambda: clock["now"])
+    output = bytearray(muxer.mux_access_unit(SPS + PPS + IDR, random_access=True))
+    first = _adts_header(4) + b"aac!"
+    second = _adts_header(5) + b"aac2!"
+
+    clock["now"] = 0.05
+    paired = muxer.mux_audio_access_unit(first + second)
+    assert paired.count(b"\x00\x00\x01\xc0") == 2
+    output += paired
+    clock["now"] = 0.306
+    single = muxer.mux_audio_access_unit(first)
+    assert single.count(b"\x00\x00\x01\xc0") == 1
+    output += single
+    clock["now"] = 0.434
+    output += muxer.mux_audio_access_unit(first)
+
+    pts = _pes_pts_values(bytes(output), pid=0x101)
+    assert len(pts) == 4
+    diffs = [pts[index + 1] - pts[index] for index in range(3)]
+    # 1024 samples at 8 kHz = 128 ms = 11,520 ticks per ADTS frame.
+    assert diffs == [11_520, 11_520, 11_520]
+
+
+def test_muxer_audio_pts_smooths_jittery_packet_arrival() -> None:
+    clock = {"now": 0.0}
+    muxer = _MpegTsMuxer(audio_enabled=True, clock=lambda: clock["now"])
+    output = bytearray(muxer.mux_access_unit(SPS + PPS + IDR, random_access=True))
+    frame = _adts_header(4) + b"aac!"
+    arrivals = [0.03, 0.09, 0.29, 0.36, 0.50, 0.66]
+    for arrival in arrivals:
+        clock["now"] = arrival
+        output += muxer.mux_audio_access_unit(frame)
+    pts = _pes_pts_values(bytes(output), pid=0x101)
+    assert len(pts) == len(arrivals)
+    diffs = [pts[index + 1] - pts[index] for index in range(len(pts) - 1)]
+    # Output stays monotonic and close to the 128 ms sample duration even when
+    # packet arrival varies by 60-200 ms.
+    assert all(9000 < diff < 14000 for diff in diffs)
+    assert all(diff > 0 for diff in diffs)
+
+
+def test_muxer_emits_frequent_pcr_and_marks_random_access_frames() -> None:
+    clock = {"now": 0.0}
+    muxer = _MpegTsMuxer(clock=lambda: clock["now"])
+    packets: list[bytes] = []
+    for index in range(12):
+        clock["now"] = index / 15
+        random_access = index % 6 == 0
+        payload = muxer.mux_access_unit(
+            SPS + PPS + IDR if random_access else PFRAME,
+            random_access=random_access,
+        )
+        packets.extend(
+            payload[offset : offset + 188] for offset in range(0, len(payload), 188)
+        )
+    video_packets = [packet for packet in packets if _packet_pid(packet) == 0x100]
+    pcr_packets = 0
+    random_access_packets = 0
+    for packet in video_packets:
+        if packet[3] & 0x20:  # adaptation field present
+            adaptation_length = packet[4]
+            if adaptation_length >= 1:
+                flags = packet[5]
+                if flags & 0x10:
+                    pcr_packets += 1
+                if flags & 0x40:
+                    random_access_packets += 1
+    # PCR at least every 50 ms of video time (every frame at 15 fps).
+    assert pcr_packets >= 10
+    # Random-access indicator only on the IDR frames (0 and 6), not P-frames.
+    assert random_access_packets == 2
+
+
+def test_adts_helpers_reject_malformed_and_parse_16khz_duration() -> None:
+    assert stream_module._adts_frames(b"not-adts") is None
+    assert stream_module._adts_frames(_adts_header(4) + b"aac!") is not None
+    # Reject truncated or multi-frame buffers with a bad trailing frame.
+    assert stream_module._adts_frames(_adts_header(4) + b"aac!" + b"junk") is None
+    # 16 kHz ADTS frame (frequency index 8): 1024 samples = 64 ms = 5760 ticks.
+    header = bytearray(_adts_header(4))
+    header[2] = (header[2] & 0xC3) | (8 << 2)
+    frame = bytes(header) + b"aac!"
+    assert stream_module._adts_frame_duration_ticks(frame) == 5_760

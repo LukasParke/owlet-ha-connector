@@ -88,6 +88,16 @@
   integration probes filter modes until one returns events and relies on the
   live detectors for cry/comfort; local cry detection is a sustained-loud-noise
   heuristic, not a medical or AI cry classifier.
+* **Choppy native video/audio.** The loopback muxer reclocks jittery
+  helper/relay delivery into steady 15 fps video PTS, ADTS sample-clock audio
+  PTS and frequent PCR, so playback is smooth even when frames arrive in
+  bursts. If it is still choppy, check diagnostics under `native.managers[]`:
+  `stream_fps` should be ~15 fps and `audio_fps` ~7.8 packets/s with
+  `*_max_frame_gap_ms` near the normal frame interval. Low fps or large gaps
+  mean the camera/uplink is dropping packets or the host is CPU-starved (the
+  helper runs under QEMU on x86_64); disabling native live sensors reduces
+  helper polling, and the `stream:` `ll_hls` settings in
+  [native-runtime.md](native-runtime.md) can shorten frontend buffering.
 * **Camera alerts are polled, not pushed.** Owlet's push notifications use
   Firebase Cloud Messaging (not receivable by Home Assistant), so the
   integration polls the account event feed and clips instead: expect up to

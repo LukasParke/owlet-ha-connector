@@ -23,6 +23,29 @@ _PTS_CLOCK: Final = 90_000
 _AAC_SAMPLE_RATE: Final = 8_000
 _AAC_CHANNELS: Final = 1
 _AAC_SAMPLES_PER_FRAME: Final = 1_024
+_ADTS_SAMPLE_RATES: Final = (
+    96_000,
+    88_200,
+    64_000,
+    48_000,
+    44_100,
+    32_000,
+    24_000,
+    22_050,
+    16_000,
+    12_000,
+    11_025,
+    8_000,
+    7_350,
+)
+_DEFAULT_VIDEO_FRAME_TICKS: Final = _PTS_CLOCK // 15  # Owlet Cam 15 fps
+_MIN_VIDEO_FRAME_TICKS: Final = _PTS_CLOCK // 60
+_MAX_VIDEO_FRAME_TICKS: Final = _PTS_CLOCK // 2
+_VIDEO_STEP_INTEGRAL_GAIN: Final = 0.005
+_PTS_CORRECTION_GAIN: Final = 0.08
+_MAX_PTS_CORRECTION_TICKS: Final = 450  # 5 ms per frame/packet
+_PTS_RESYNC_TICKS: Final = _PTS_CLOCK * 2  # resync after a >2 s stall
+_PCR_INTERVAL_TICKS: Final = _PTS_CLOCK // 20  # MPEG-TS PCR every <=50 ms
 _CODEC_AAC_RAW: Final = 0x86
 _CODEC_AAC_ADTS: Final = 0x87
 _CODEC_AAC_LATM: Final = 0x88
@@ -343,14 +366,34 @@ class H264LoopbackServer:
 
 
 class _MpegTsMuxer:
-    """Minimal H.264 and optional AAC MPEG-TS packetizer."""
+    """Minimal H.264 and optional AAC MPEG-TS packetizer with smooth clocks.
 
-    def __init__(self, *, audio_enabled: bool = False) -> None:
+    Frames from the camera arrive through a userspace P2P relay and an
+    emulated helper process, so wall-clock arrival jitter does not match the
+    camera's capture cadence. Video PTS is reclocked from an adaptive frame
+    interval with gentle wall-clock tracking (instead of stamping raw arrival
+    times), and audio PTS follows the ADTS sample clock (splitting concatenated
+    ADTS frames into separate PES packets) while tracking arrival time with
+    the same slow correction. This keeps playback smooth without unbounded
+    A/V drift. PCR is emitted at least every 100 ms for players that use it.
+    """
+
+    def __init__(
+        self,
+        *,
+        audio_enabled: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._audio_enabled = audio_enabled
+        self._clock = clock
         self._continuity: dict[int, int] = {}
         self._started_at: float | None = None
         self._last_pts = 0
+        self._video_started = False
+        self._video_step = float(_DEFAULT_VIDEO_FRAME_TICKS)
         self._last_audio_pts: int | None = None
+        self._next_audio_pts: int | None = None
+        self._last_pcr_pts: int | None = None
         self._audio_stream_type = _TS_STREAM_AAC_ADTS
         self._audio_tables_emitted = False
 
@@ -359,17 +402,58 @@ class _MpegTsMuxer:
         self._continuity.clear()
         self._started_at = None
         self._last_pts = 0
+        self._video_started = False
+        self._video_step = float(_DEFAULT_VIDEO_FRAME_TICKS)
         self._last_audio_pts = None
+        self._next_audio_pts = None
+        self._last_pcr_pts = None
         self._audio_stream_type = _TS_STREAM_AAC_ADTS
         self._audio_tables_emitted = False
 
-    def mux_access_unit(self, access_unit: bytes, *, random_access: bool) -> bytes:
-        """Return PAT, PMT, and one timestamped H.264 PES as TS packets."""
-        now = time.monotonic()
+    def _elapsed_pts(self, now: float) -> int:
         if self._started_at is None:
             self._started_at = now
-        pts = max(int((now - self._started_at) * _PTS_CLOCK), self._last_pts + 1)
+        return max(0, int((now - self._started_at) * _PTS_CLOCK))
+
+    @staticmethod
+    def _phase_correction(error: int) -> int:
+        """Return a capped phase correction for a timing error in ticks."""
+        return int(
+            max(
+                -_MAX_PTS_CORRECTION_TICKS,
+                min(_MAX_PTS_CORRECTION_TICKS, error * _PTS_CORRECTION_GAIN),
+            )
+        )
+
+    def mux_access_unit(self, access_unit: bytes, *, random_access: bool) -> bytes:
+        """Return PAT, PMT, and one timestamped H.264 PES as TS packets."""
+        now = self._clock()
+        arrival_pts = self._elapsed_pts(now)
+        if not self._video_started:
+            self._video_started = True
+            pts = max(arrival_pts, 1)
+        else:
+            predicted = self._last_pts + int(round(self._video_step))
+            error = arrival_pts - predicted
+            if error > _PTS_RESYNC_TICKS:
+                # The producer stalled (network handoff/helper restart): keep
+                # a real-time gap instead of catching up with a burst.
+                pts = max(arrival_pts, self._last_pts + 1)
+            else:
+                self._video_step = max(
+                    float(_MIN_VIDEO_FRAME_TICKS),
+                    min(
+                        float(_MAX_VIDEO_FRAME_TICKS),
+                        self._video_step
+                        + error * _VIDEO_STEP_INTEGRAL_GAIN,
+                    ),
+                )
+                pts = max(
+                    predicted + self._phase_correction(error),
+                    self._last_pts + 1,
+                )
         self._last_pts = pts
+
         tables = b""
         if random_access:
             tables = self._psi_packet(_PAT_PID, _pat_section()) + self._psi_packet(
@@ -380,11 +464,18 @@ class _MpegTsMuxer:
                 ),
             )
             self._audio_tables_emitted = self._audio_enabled
+        emit_pcr = (
+            random_access
+            or self._last_pcr_pts is None
+            or pts - self._last_pcr_pts >= _PCR_INTERVAL_TICKS
+        )
+        if emit_pcr:
+            self._last_pcr_pts = pts
         pes = _pes_packet(access_unit, pts, stream_id=0xE0, bounded_length=False)
         return tables + self._packetize_pes(
             pes,
             pid=_VIDEO_PID,
-            pcr=pts,
+            pcr=pts if emit_pcr else None,
             random_access=random_access,
         )
 
@@ -394,11 +485,24 @@ class _MpegTsMuxer:
         *,
         stream_type: int = _TS_STREAM_AAC_ADTS,
     ) -> bytes:
-        """Return one timestamped AAC PES as fixed-size TS packets."""
+        """Return timestamped AAC PES packets for one or more ADTS frames."""
         if not self._audio_enabled:
             raise ValueError("Audio is disabled")
         if stream_type not in (_TS_STREAM_AAC_ADTS, _TS_STREAM_AAC_LATM):
             raise ValueError("Unsupported MPEG-TS audio stream type")
+
+        if stream_type == _TS_STREAM_AAC_ADTS:
+            adts_frames = _adts_frames(access_unit)
+            if adts_frames:
+                frames = [
+                    (frame, _adts_frame_duration_ticks(frame))
+                    for frame in adts_frames
+                ]
+            else:
+                frames = [(access_unit, _default_audio_duration_ticks())]
+        else:
+            frames = [(access_unit, _default_audio_duration_ticks())]
+
         tables = b""
         if stream_type != self._audio_stream_type or not self._audio_tables_emitted:
             self._audio_stream_type = stream_type
@@ -410,24 +514,40 @@ class _MpegTsMuxer:
                 ),
             )
             self._audio_tables_emitted = True
-        now = time.monotonic()
-        if self._started_at is None:
-            self._started_at = now
-        elapsed_pts = int((now - self._started_at) * _PTS_CLOCK)
-        step = _PTS_CLOCK * _AAC_SAMPLES_PER_FRAME // _AAC_SAMPLE_RATE
-        pts = (
-            elapsed_pts
-            if self._last_audio_pts is None
-            else max(elapsed_pts, self._last_audio_pts + step)
-        )
-        self._last_audio_pts = pts
-        pes = _pes_packet(access_unit, pts, stream_id=0xC0, bounded_length=True)
-        return tables + self._packetize_pes(
-            pes,
-            pid=_AUDIO_PID,
-            pcr=None,
-            random_access=False,
-        )
+
+        now = self._clock()
+        elapsed_pts = self._elapsed_pts(now)
+        if self._next_audio_pts is None:
+            start_pts = max(elapsed_pts, 1)
+        else:
+            predicted = self._next_audio_pts
+            error = elapsed_pts - predicted
+            if error > _PTS_RESYNC_TICKS:
+                start_pts = max(elapsed_pts, (self._last_audio_pts or 0) + 1)
+            else:
+                start_pts = max(
+                    predicted + self._phase_correction(error),
+                    (self._last_audio_pts or 0) + 1,
+                )
+
+        payloads: list[bytes] = []
+        cursor = start_pts
+        for frame, duration in frames:
+            pes = _pes_packet(
+                frame, cursor, stream_id=0xC0, bounded_length=True
+            )
+            payloads.append(
+                self._packetize_pes(
+                    pes,
+                    pid=_AUDIO_PID,
+                    pcr=None,
+                    random_access=False,
+                )
+            )
+            self._last_audio_pts = cursor
+            cursor += duration
+        self._next_audio_pts = cursor
+        return tables + b"".join(payloads)
 
     def _psi_packet(self, pid: int, section: bytes) -> bytes:
         payload = b"\x00" + section
@@ -450,21 +570,23 @@ class _MpegTsMuxer:
         while offset < len(pes):
             remaining = len(pes) - offset
             require_pcr = first and pcr is not None
-            payload_size = min(remaining, 176 if require_pcr else 184)
+            first_flags = first and (require_pcr or random_access)
+            max_payload = 176 if require_pcr else 182 if first_flags else 184
+            payload_size = min(remaining, max_payload)
+            has_adaptation = first_flags or payload_size < 184
             adaptation = b""
-            has_adaptation = require_pcr or payload_size < 184
             if has_adaptation:
                 adaptation_length = 183 - payload_size
+                flags = (0x10 if require_pcr else 0) | (
+                    0x40 if first and random_access else 0
+                )
                 if require_pcr:
                     if pcr is None:
                         raise RuntimeError("PCR timestamp is unavailable")
-                    flags = 0x10 | (0x40 if random_access else 0)
                     body = bytes((flags,)) + _encode_pcr(pcr)
                     body += b"\xff" * (adaptation_length - len(body))
-                elif adaptation_length:
-                    body = b"\x00" + (b"\xff" * (adaptation_length - 1))
                 else:
-                    body = b""
+                    body = bytes((flags,)) + b"\xff" * (adaptation_length - 1)
                 adaptation = bytes((adaptation_length,)) + body
             header = _ts_header(
                 pid,
@@ -571,6 +693,46 @@ def _pes_packet(
         + _encode_pts(pts)
         + access_unit
     )
+
+
+def _adts_frames(data: bytes) -> list[bytes] | None:
+    """Split a buffer of one or more self-describing ADTS frames."""
+    frames: list[bytes] = []
+    offset = 0
+    length = len(data)
+    while offset < length:
+        if offset + 7 > length or not _is_adts(data[offset : offset + 7]):
+            return None
+        sample_rate_index = (data[offset + 2] >> 2) & 0x0F
+        frame_length = (
+            ((data[offset + 3] & 0x03) << 11)
+            | (data[offset + 4] << 3)
+            | (data[offset + 5] >> 5)
+        )
+        if (
+            sample_rate_index >= len(_ADTS_SAMPLE_RATES)
+            or frame_length < 7
+            or offset + frame_length > length
+        ):
+            return None
+        frames.append(data[offset : offset + frame_length])
+        offset += frame_length
+    return frames or None
+
+
+def _adts_frame_duration_ticks(frame: bytes) -> int:
+    """Return one ADTS AAC frame's duration in 90 kHz ticks."""
+    if len(frame) < 7:
+        return _default_audio_duration_ticks()
+    sample_rate_index = (frame[2] >> 2) & 0x0F
+    if sample_rate_index >= len(_ADTS_SAMPLE_RATES):
+        return _default_audio_duration_ticks()
+    sample_rate = _ADTS_SAMPLE_RATES[sample_rate_index]
+    return round(_PTS_CLOCK * _AAC_SAMPLES_PER_FRAME / sample_rate)
+
+
+def _default_audio_duration_ticks() -> int:
+    return round(_PTS_CLOCK * _AAC_SAMPLES_PER_FRAME / _AAC_SAMPLE_RATE)
 
 
 def _adts_header(payload_size: int) -> bytes:

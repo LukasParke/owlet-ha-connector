@@ -12,6 +12,7 @@ import secrets
 import shutil
 import stat
 import tempfile
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -198,6 +199,8 @@ class RuntimeSnapshot:
     stream_last_interruption_code: str | None = None
     stream_last_recovery_at: datetime | None = None
     stream_last_stopped_at: datetime | None = None
+    stream_fps: float | None = None
+    stream_max_frame_gap_ms: float | None = None
     audio_status: str = "disabled"
     audio_frames: int = 0
     audio_bytes: int = 0
@@ -205,6 +208,8 @@ class RuntimeSnapshot:
     audio_native_framing: str | None = None
     audio_last_frame_at: datetime | None = None
     audio_last_error_code: str | None = None
+    audio_fps: float | None = None
+    audio_max_frame_gap_ms: float | None = None
     temperature: int | None = None
     humidity: int | None = None
     sound_level: int | None = None
@@ -257,6 +262,14 @@ class OwletRuntimeManager:
             audio_status="idle" if enable_audio else "disabled"
         )
         self._stream_requested = False
+        self._stream_window_started_at: float | None = None
+        self._stream_window_last_at: float | None = None
+        self._stream_window_frames = 0
+        self._stream_window_max_gap = 0.0
+        self._audio_window_started_at: float | None = None
+        self._audio_window_last_at: float | None = None
+        self._audio_window_frames = 0
+        self._audio_window_max_gap = 0.0
         self._stream_task: asyncio.Task[None] | None = None
         self._idle_disconnect_task: asyncio.Task[None] | None = None
         self._stream_server = H264LoopbackServer(
@@ -733,6 +746,18 @@ class OwletRuntimeManager:
                 )
                 self.snapshot.stream_session_count += 1
                 self.snapshot.stream_last_started_at = datetime.now(UTC)
+                self.snapshot.stream_fps = None
+                self.snapshot.stream_max_frame_gap_ms = None
+                self.snapshot.audio_fps = None
+                self.snapshot.audio_max_frame_gap_ms = None
+                self._stream_window_started_at = None
+                self._stream_window_last_at = None
+                self._stream_window_frames = 0
+                self._stream_window_max_gap = 0.0
+                self._audio_window_started_at = None
+                self._audio_window_last_at = None
+                self._audio_window_frames = 0
+                self._audio_window_max_gap = 0.0
                 self.snapshot.stream_active = True
                 self._notify_listeners()
                 await self._runner.async_stream(
@@ -805,6 +830,7 @@ class OwletRuntimeManager:
         was_healthy = self.snapshot.stream_healthy
         await self._stream_server.async_publish(frame)
         now = datetime.now(UTC)
+        self._record_stream_rate(time.monotonic(), audio=False)
         self.snapshot.stream_frames += 1
         self.snapshot.stream_bytes += len(frame)
         self.snapshot.stream_last_frame_at = now
@@ -844,6 +870,7 @@ class OwletRuntimeManager:
         self.snapshot.audio_frames += 1
         self.snapshot.audio_bytes += len(frame)
         self.snapshot.audio_last_frame_at = datetime.now(UTC)
+        self._record_stream_rate(time.monotonic(), audio=True)
         self.snapshot.audio_last_error_code = None
         if self.snapshot.audio_status != "streaming":
             self.snapshot.audio_status = "streaming"
@@ -889,6 +916,59 @@ class OwletRuntimeManager:
         if accepted:
             self.snapshot.last_sensor_update_at = datetime.now(UTC)
             self._notify_listeners()
+
+    def _record_stream_rate(self, now: float, *, audio: bool) -> None:
+        """Track rolling producer FPS and worst frame gap for diagnostics."""
+        if audio:
+            if self._audio_window_started_at is None:
+                self._audio_window_started_at = now
+                self._audio_window_last_at = now
+                self._audio_window_frames = 0
+                self._audio_window_max_gap = 0.0
+            else:
+                if self._audio_window_last_at is not None:
+                    self._audio_window_max_gap = max(
+                        self._audio_window_max_gap,
+                        now - self._audio_window_last_at,
+                    )
+                self._audio_window_last_at = now
+            self._audio_window_frames += 1
+            elapsed = now - self._audio_window_started_at
+            if elapsed >= 3.0:
+                self.snapshot.audio_fps = round(
+                    self._audio_window_frames / elapsed, 2
+                )
+                self.snapshot.audio_max_frame_gap_ms = round(
+                    self._audio_window_max_gap * 1000.0, 1
+                )
+                self._audio_window_started_at = now
+                self._audio_window_frames = 0
+                self._audio_window_max_gap = 0.0
+            return
+        if self._stream_window_started_at is None:
+            self._stream_window_started_at = now
+            self._stream_window_last_at = now
+            self._stream_window_frames = 0
+            self._stream_window_max_gap = 0.0
+        else:
+            if self._stream_window_last_at is not None:
+                self._stream_window_max_gap = max(
+                    self._stream_window_max_gap,
+                    now - self._stream_window_last_at,
+                )
+            self._stream_window_last_at = now
+        self._stream_window_frames += 1
+        elapsed = now - self._stream_window_started_at
+        if elapsed >= 3.0:
+            self.snapshot.stream_fps = round(
+                self._stream_window_frames / elapsed, 2
+            )
+            self.snapshot.stream_max_frame_gap_ms = round(
+                self._stream_window_max_gap * 1000.0, 1
+            )
+            self._stream_window_started_at = now
+            self._stream_window_frames = 0
+            self._stream_window_max_gap = 0.0
 
     def _record_stream_interruption(self, code: str) -> None:
         """Cache and log one redacted recovery reason when viewing should continue."""
@@ -981,6 +1061,8 @@ class OwletRuntimeManager:
                 "healthy": self.snapshot.stream_healthy,
                 "frames": self.snapshot.stream_frames,
                 "bytes": self.snapshot.stream_bytes,
+                "fps": self.snapshot.stream_fps,
+                "max_frame_gap_ms": self.snapshot.stream_max_frame_gap_ms,
                 "reconnect_count": self.snapshot.stream_reconnect_count,
                 "session_count": self.snapshot.stream_session_count,
                 "stop_count": self.snapshot.stream_stop_count,
@@ -1033,6 +1115,8 @@ class OwletRuntimeManager:
                     ),
                     "frames": self.snapshot.audio_frames,
                     "bytes": self.snapshot.audio_bytes,
+                    "fps": self.snapshot.audio_fps,
+                    "max_frame_gap_ms": self.snapshot.audio_max_frame_gap_ms,
                     "last_frame_at": _optional_isoformat(
                         self.snapshot.audio_last_frame_at
                     ),

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.2]
+- **Smoother native live video and audio.** The loopback MPEG-TS muxer no longer stamps raw arrival times, which turned helper/relay/QEMU delivery jitter into bursts of frames with 2 ms timestamps and ~200 ms gaps:
+  - Video PTS now runs from an adaptive ~15 fps phase-locked loop (capped per-frame correction plus slow interval tracking, resyncing only after a >2 s stall). Bursty or jittery frame delivery is emitted with steady frame spacing, and other camera frame rates adapt automatically.
+  - Audio PTS now follows the ADTS sample clock (1024 samples at the sample rate in the ADTS header) and splits concatenated ADTS frames into separate timestamped PES packets; a gentle phase correction keeps audio locked to real time without unbounded drift.
+  - PCR is now emitted at least every 50 ms (in addition to random-access frames) for players that rely on the transport clock.
+  - Native diagnostics now include rolling `stream_fps`, `stream_max_frame_gap_ms`, `audio_fps` and `audio_max_frame_gap_ms` under `native.managers[]` to distinguish source packet loss from playback issues.
+- Tests: 262 tests (new muxer reclocking, ADTS splitting/duration, PCR cadence and malformed ADTS tests).
+
 ## [0.10.1]
 - **Comfort and safety are now independent evaluations.** The Comfort level sensor state describes comfort only, while safety is reported separately through `safe`, `safety_status`, `safety_issues`, `safety_issue_labels` and `safety_summary`.
   - Comfort uses all camera environment metrics: state is `Ideal` when temperature/humidity and every other measured metric are within ideal sleep guidance, otherwise it names what is off (for example `Cooler than ideal, Brighter than ideal`, `Too bright, Too noisy`, `Too hot, Too dry, Too bright, Too noisy`). `rating` is `ideal`, `good` or `uncomfortable` (no `safe` value); `issues` lists comfort-limit excursions including brightness/noise, `advisories` lists milder out-of-ideal deviations.
