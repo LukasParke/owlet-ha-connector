@@ -69,6 +69,12 @@
   follow the Owlet sleep graph states.
 * **Profile ids** come from the resource-style `name` field of the v2 profile
   payload (`accounts/{accountKey}/profiles/{profileId}`), as the app does.
+* **Camera alerts combine deterministic live detections with cloud polling.**
+  Live room noise/temperature/humidity drive Sound detected, Cry detected
+  (sustained loud-noise heuristic) and Room comfort alerts without relying on
+  Owlet's cloud detection; Motion and additional cloud events still come from
+  the Owlet events feed/clips/cry report. Diagnostics show both sources under
+  `alerts.live_detection` and `alerts.events_*`.
 * **Camera alerts are polled, not pushed.** Owlet's push notifications use
   Firebase Cloud Messaging (not receivable by Home Assistant), so the
   integration polls the account event feed and clips instead: expect up to

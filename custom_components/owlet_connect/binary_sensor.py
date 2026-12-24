@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -145,7 +146,13 @@ ALERT_BINARY_SPECS: tuple[AlertBinarySpec, ...] = (
     AlertBinarySpec(
         "room_comfort",
         "Room comfort alert",
-        ("temperature_high", "temperature_low", "humidity_high", "humidity_low"),
+        (
+            "temperature_high",
+            "temperature_low",
+            "humidity_high",
+            "humidity_low",
+            "room_comfort",
+        ),
         BinarySensorDeviceClass.PROBLEM,
         "mdi:thermometer-alert",
         hold_seconds=300,
@@ -180,6 +187,7 @@ class OwletAlertBinarySensor(
         self._active_until: datetime | None = None
         self._last_alert: AlertEvent | None = None
         self._unsub_expire: CALLBACK_TYPE | None = None
+        self._recent_detections: deque[dict[str, Any]] = deque(maxlen=10)
 
     @property
     def device_info(self):
@@ -220,6 +228,8 @@ class OwletAlertBinarySensor(
             attrs["last_detected_at"] = started or dt_util.utcnow().isoformat()
         if self._active_until is not None and self.is_on:
             attrs["active_until"] = self._active_until.isoformat()
+        if self._recent_detections:
+            attrs["recent_detections"] = list(self._recent_detections)
         return attrs
 
     def _activate(self, alert: AlertEvent) -> None:
@@ -232,6 +242,32 @@ class OwletAlertBinarySensor(
         if self._active_until is None or until > self._active_until:
             self._active_until = until
         self._last_alert = alert
+        detection_attrs = alert.attributes()
+        self._recent_detections.appendleft(
+            {
+                "alert_type": alert.kind,
+                "detected_at": (
+                    detection_attrs.get("started_at")
+                    or now.isoformat()
+                ),
+                **{
+                    key: value
+                    for key, value in detection_attrs.items()
+                    if key
+                    in (
+                        "source",
+                        "notes",
+                        "clip_stream",
+                        "event_name",
+                        "level_db",
+                        "baseline_db",
+                        "threshold_db",
+                        "temperature",
+                        "humidity",
+                    )
+                },
+            }
+        )
         self._schedule_expiry()
 
     def _schedule_expiry(self) -> None:

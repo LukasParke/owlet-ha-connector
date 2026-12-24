@@ -28,8 +28,13 @@ from .const import (
     CONF_BRIDGE_INTERVAL,
     CONF_BRIDGE_URL,
     CONF_CLOUD_INTERVAL,
+    CONF_COMFORT_HUMIDITY_MAX,
+    CONF_COMFORT_HUMIDITY_MIN,
+    CONF_COMFORT_TEMPERATURE_MAX,
+    CONF_COMFORT_TEMPERATURE_MIN,
     CONF_ENABLE_AYLA,
     CONF_ENABLE_CLIPS,
+    CONF_LIVE_DETECTION,
     CONF_LIVE_INTERVAL,
     CONF_LIVE_STREAM_URL,
     CONF_NATIVE_AUDIO,
@@ -39,14 +44,20 @@ from .const import (
     CONF_NATIVE_VIDEO,
     CONF_REGION,
     CONF_RUNTIME_PACKAGE,
+    CONF_SOUND_THRESHOLD_DB,
     DEFAULT_ALERT_INTERVAL,
     DEFAULT_AUTO_PREPARE_NATIVE,
     DEFAULT_BACKFILL,
     DEFAULT_BRIDGE_INTERVAL,
     DEFAULT_BRIDGE_URL,
     DEFAULT_CLOUD_INTERVAL,
+    DEFAULT_COMFORT_HUMIDITY_MAX,
+    DEFAULT_COMFORT_HUMIDITY_MIN,
+    DEFAULT_COMFORT_TEMPERATURE_MAX,
+    DEFAULT_COMFORT_TEMPERATURE_MIN,
     DEFAULT_ENABLE_AYLA,
     DEFAULT_ENABLE_CLIPS,
+    DEFAULT_LIVE_DETECTION,
     DEFAULT_LIVE_INTERVAL,
     DEFAULT_LIVE_STREAM_URL,
     DEFAULT_NATIVE_AUDIO,
@@ -54,15 +65,20 @@ from .const import (
     DEFAULT_NATIVE_KEEP_WARM,
     DEFAULT_NATIVE_SENSORS,
     DEFAULT_NATIVE_VIDEO,
+    DEFAULT_SOUND_THRESHOLD_DB,
     DOMAIN,
     ENVIRONMENTS,
     MAX_ALERT_INTERVAL,
     MAX_BRIDGE_INTERVAL,
+    MAX_COMFORT_TEMPERATURE,
     MAX_NATIVE_IDLE_TIMEOUT,
+    MAX_SOUND_THRESHOLD_DB,
     MAX_UPDATE_INTERVAL,
     MIN_ALERT_INTERVAL,
     MIN_BRIDGE_INTERVAL,
+    MIN_COMFORT_TEMPERATURE,
     MIN_NATIVE_IDLE_TIMEOUT,
+    MIN_SOUND_THRESHOLD_DB,
     MIN_UPDATE_INTERVAL,
     REGION_LABELS,
     REGION_PROD,
@@ -74,6 +90,13 @@ _LOGGER = logging.getLogger(__name__)
 def _int_or(value: Any, default: int) -> int:
     try:
         return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _float_or(value: Any, default: float) -> float:
+    try:
+        return float(value)
     except (TypeError, ValueError):
         return default
 
@@ -301,7 +324,7 @@ class OwletConnectOptionsFlow(OptionsFlow):
     options and reloads the config entry.
     """
 
-    _MENU = ["general", "native", "bridge", "save"]
+    _MENU = ["general", "alerts", "native", "bridge", "save"]
 
     def _pending(self) -> dict[str, Any]:
         pending = getattr(self, "_pending_options", None)
@@ -356,6 +379,41 @@ class OwletConnectOptionsFlow(OptionsFlow):
             CONF_ALERT_INTERVAL: _int_or(
                 _value(CONF_ALERT_INTERVAL, DEFAULT_ALERT_INTERVAL),
                 DEFAULT_ALERT_INTERVAL,
+            ),
+            CONF_LIVE_DETECTION: bool(
+                _value(CONF_LIVE_DETECTION, DEFAULT_LIVE_DETECTION)
+            ),
+            CONF_SOUND_THRESHOLD_DB: _float_or(
+                _value(CONF_SOUND_THRESHOLD_DB, DEFAULT_SOUND_THRESHOLD_DB),
+                DEFAULT_SOUND_THRESHOLD_DB,
+            ),
+            CONF_COMFORT_TEMPERATURE_MIN: _float_or(
+                _value(
+                    CONF_COMFORT_TEMPERATURE_MIN,
+                    DEFAULT_COMFORT_TEMPERATURE_MIN,
+                ),
+                DEFAULT_COMFORT_TEMPERATURE_MIN,
+            ),
+            CONF_COMFORT_TEMPERATURE_MAX: _float_or(
+                _value(
+                    CONF_COMFORT_TEMPERATURE_MAX,
+                    DEFAULT_COMFORT_TEMPERATURE_MAX,
+                ),
+                DEFAULT_COMFORT_TEMPERATURE_MAX,
+            ),
+            CONF_COMFORT_HUMIDITY_MIN: _float_or(
+                _value(
+                    CONF_COMFORT_HUMIDITY_MIN,
+                    DEFAULT_COMFORT_HUMIDITY_MIN,
+                ),
+                DEFAULT_COMFORT_HUMIDITY_MIN,
+            ),
+            CONF_COMFORT_HUMIDITY_MAX: _float_or(
+                _value(
+                    CONF_COMFORT_HUMIDITY_MAX,
+                    DEFAULT_COMFORT_HUMIDITY_MAX,
+                ),
+                DEFAULT_COMFORT_HUMIDITY_MAX,
             ),
         }
 
@@ -435,6 +493,103 @@ class OwletConnectOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="general", data_schema=schema)
+
+    async def async_step_alerts(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Edit deterministic live-detection settings."""
+        pending = self._pending()
+        if user_input is not None:
+            pending.update(
+                {
+                    CONF_LIVE_DETECTION: bool(
+                        user_input.get(
+                            CONF_LIVE_DETECTION, DEFAULT_LIVE_DETECTION
+                        )
+                    ),
+                    CONF_SOUND_THRESHOLD_DB: float(
+                        user_input.get(
+                            CONF_SOUND_THRESHOLD_DB,
+                            DEFAULT_SOUND_THRESHOLD_DB,
+                        )
+                    ),
+                    CONF_COMFORT_TEMPERATURE_MIN: float(
+                        user_input.get(
+                            CONF_COMFORT_TEMPERATURE_MIN,
+                            DEFAULT_COMFORT_TEMPERATURE_MIN,
+                        )
+                    ),
+                    CONF_COMFORT_TEMPERATURE_MAX: float(
+                        user_input.get(
+                            CONF_COMFORT_TEMPERATURE_MAX,
+                            DEFAULT_COMFORT_TEMPERATURE_MAX,
+                        )
+                    ),
+                    CONF_COMFORT_HUMIDITY_MIN: float(
+                        user_input.get(
+                            CONF_COMFORT_HUMIDITY_MIN,
+                            DEFAULT_COMFORT_HUMIDITY_MIN,
+                        )
+                    ),
+                    CONF_COMFORT_HUMIDITY_MAX: float(
+                        user_input.get(
+                            CONF_COMFORT_HUMIDITY_MAX,
+                            DEFAULT_COMFORT_HUMIDITY_MAX,
+                        )
+                    ),
+                }
+            )
+            return await self.async_step_init()
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_LIVE_DETECTION,
+                    default=pending[CONF_LIVE_DETECTION],
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_SOUND_THRESHOLD_DB,
+                    default=_float_or(
+                        pending[CONF_SOUND_THRESHOLD_DB],
+                        DEFAULT_SOUND_THRESHOLD_DB,
+                    ),
+                ): vol.All(
+                    vol.Coerce(float),
+                    vol.Range(
+                        min=MIN_SOUND_THRESHOLD_DB,
+                        max=MAX_SOUND_THRESHOLD_DB,
+                    ),
+                ),
+                vol.Required(
+                    CONF_COMFORT_TEMPERATURE_MIN,
+                    default=pending[CONF_COMFORT_TEMPERATURE_MIN],
+                ): vol.All(
+                    vol.Coerce(float),
+                    vol.Range(
+                        min=MIN_COMFORT_TEMPERATURE,
+                        max=MAX_COMFORT_TEMPERATURE,
+                    ),
+                ),
+                vol.Required(
+                    CONF_COMFORT_TEMPERATURE_MAX,
+                    default=pending[CONF_COMFORT_TEMPERATURE_MAX],
+                ): vol.All(
+                    vol.Coerce(float),
+                    vol.Range(
+                        min=MIN_COMFORT_TEMPERATURE,
+                        max=MAX_COMFORT_TEMPERATURE,
+                    ),
+                ),
+                vol.Required(
+                    CONF_COMFORT_HUMIDITY_MIN,
+                    default=pending[CONF_COMFORT_HUMIDITY_MIN],
+                ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=100.0)),
+                vol.Required(
+                    CONF_COMFORT_HUMIDITY_MAX,
+                    default=pending[CONF_COMFORT_HUMIDITY_MAX],
+                ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=100.0)),
+            }
+        )
+        return self.async_show_form(step_id="alerts", data_schema=schema)
 
     async def async_step_native(
         self, user_input: dict[str, Any] | None = None

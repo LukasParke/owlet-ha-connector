@@ -10,5 +10,5 @@
   "issue_tracker": "https://github.com/LukasParke/owlet-ha-connector/issues",
   "loggers": ["custom_components.owlet_connect"],
   "requirements": [],
-  "version": "0.8.4"
+  "version": "0.9.0"
 }

@@ -50,6 +50,7 @@
         "description": "Choose a section to edit, then select Save & finish.",
         "menu_options": {
           "general": "General, polling & backfill",
+          "alerts": "Live detections & comfort thresholds",
           "native": "Native live video, audio & sensors",
           "bridge": "Bridge, stream URL & bridge polling",
           "save": "Save & finish"
@@ -71,6 +72,25 @@
           "live_interval": "How often to poll the sock's REAL_TIME_VITALS property (15-3600 s, default 30).",
           "cloud_interval": "How often to poll insights, sleep window/sessions and camera clips (15-3600 s, default 300). Owlet's room-environment history is hourly.",
           "alert_interval": "How often to poll Owlet's camera alert events (cry, sound, motion, room comfort) for Home Assistant alert triggers (15-3600 s, default 30)."
+        }
+      },
+      "alerts": {
+        "title": "Live detections & comfort thresholds",
+        "data": {
+          "live_detection": "Enable deterministic live detections (noise, cry-like noise, room comfort)",
+          "sound_threshold_db": "Live sound threshold (dB)",
+          "comfort_temperature_min": "Comfort temperature minimum (°C)",
+          "comfort_temperature_max": "Comfort temperature maximum (°C)",
+          "comfort_humidity_min": "Comfort humidity minimum (%)",
+          "comfort_humidity_max": "Comfort humidity maximum (%)"
+        },
+        "data_description": {
+          "live_detection": "Uses the camera's live room noise, temperature and humidity telemetry (while the native stream is active) to produce Sound detected, Cry detected (sustained loud-noise heuristic) and Room comfort alerts without relying on Owlet's cloud event detection. Owlet cloud events/cry reports remain as additional sources.",
+          "sound_threshold_db": "Minimum live room-noise level (dB) for a sound detection. The effective threshold is the higher of this value and the adaptive noise floor + 15 dB (35-110 dB, default 55).",
+          "comfort_temperature_min": "Live room temperature below this value triggers a room-comfort alert after three consecutive samples (-10 to 50 °C, default 16).",
+          "comfort_temperature_max": "Live room temperature above this value triggers a room-comfort alert after three consecutive samples (-10 to 50 °C, default 26).",
+          "comfort_humidity_min": "Live room humidity below this percentage triggers a room-comfort alert after three consecutive samples (0-100%, default 25).",
+          "comfort_humidity_max": "Live room humidity above this percentage triggers a room-comfort alert after three consecutive samples (0-100%, default 70)."
         }
       },
       "native": {

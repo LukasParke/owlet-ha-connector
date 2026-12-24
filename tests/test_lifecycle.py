@@ -390,6 +390,22 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
     )
     assert result["type"] is FlowResultType.MENU
 
+    result = await _options_choose(hass, result["flow_id"], "alerts")
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "alerts"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            "live_detection": True,
+            "sound_threshold_db": 60.0,
+            "comfort_temperature_min": 17.0,
+            "comfort_temperature_max": 25.0,
+            "comfort_humidity_min": 30.0,
+            "comfort_humidity_max": 65.0,
+        },
+    )
+    assert result["type"] is FlowResultType.MENU
+
     result = await _options_choose(hass, result["flow_id"], "native")
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "native"
@@ -439,6 +455,12 @@ async def test_options_flow_disables_ayla_and_reloads(hass: HomeAssistant, aiocl
         CONF_LIVE_INTERVAL: 45,
         CONF_CLOUD_INTERVAL: 600,
         CONF_ALERT_INTERVAL: 60,
+        "live_detection": True,
+        "sound_threshold_db": 60.0,
+        "comfort_temperature_min": 17.0,
+        "comfort_temperature_max": 25.0,
+        "comfort_humidity_min": 30.0,
+        "comfort_humidity_max": 65.0,
     }
     assert entry.state is config_entries.ConfigEntryState.LOADED
     # Reloaded without Ayla: sock entities are no longer provided (HA restores

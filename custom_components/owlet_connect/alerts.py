@@ -4,15 +4,15 @@ Owlet's push notifications are triggered by camera events stored in the
 account event feed (and, for cry/sound/motion, mirrored by the recorded-clips
 list). Home Assistant cannot receive Owlet's FCM pushes directly, so this
 coordinator polls those two cloud sources on a short interval and turns new
-events into Home Assistant event entities (and an ``owlet_connect_alert`` bus
-event) that automations can use for notifications.
+events into transient Home Assistant binary-sensor detections (and an
+``owlet_connect_alert`` bus event) that automations can use for notifications.
 """
 
 from __future__ import annotations
 
 import logging
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
@@ -25,12 +25,33 @@ from homeassistant.util import dt as dt_util
 from .api import OwletApiClient, OwletApiError, OwletAuthError
 from .const import (
     CONF_ALERT_INTERVAL,
+    CONF_COMFORT_HUMIDITY_MAX,
+    CONF_COMFORT_HUMIDITY_MIN,
+    CONF_COMFORT_TEMPERATURE_MAX,
+    CONF_COMFORT_TEMPERATURE_MIN,
+    CONF_LIVE_DETECTION,
+    CONF_SOUND_THRESHOLD_DB,
     DEFAULT_ALERT_INTERVAL,
+    DEFAULT_COMFORT_HUMIDITY_MAX,
+    DEFAULT_COMFORT_HUMIDITY_MIN,
+    DEFAULT_COMFORT_TEMPERATURE_MAX,
+    DEFAULT_COMFORT_TEMPERATURE_MIN,
+    DEFAULT_LIVE_DETECTION,
+    DEFAULT_SOUND_THRESHOLD_DB,
     DOMAIN,
     MAX_ALERT_INTERVAL,
+    MAX_COMFORT_TEMPERATURE,
+    MAX_SOUND_THRESHOLD_DB,
     MIN_ALERT_INTERVAL,
+    MIN_COMFORT_TEMPERATURE,
+    MIN_SOUND_THRESHOLD_DB,
 )
 from .extract import ClipInfo, parse_date, parse_dt, to_num, to_text
+from .live_detection import (
+    LiveDetection,
+    LiveEnvironmentDetector,
+    LiveNoiseDetector,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,15 +104,17 @@ CLIP_EVENT_KINDS: dict[str, str] = {
 }
 
 _BASELINE_LOOKBACK = timedelta(minutes=30)
-_OVERLAP = timedelta(minutes=10)
-_ACCEPT_SLACK = timedelta(minutes=10)
-_MAX_SEEN = 3000
+_OVERLAP = timedelta(minutes=15)
+_ACCEPT_SLACK = timedelta(minutes=15)
+_MAX_SEEN = 5000
 
 # Filter strategies for GET /events, from most specific to least. Some
 # accounts reject unknown event-type names in the filter (newer camera alert
 # types are not part of the older ApiEvent enum), so retry simpler filters
-# and remember the first one that works.
-_FILTER_MODES: tuple[str, ...] = ("full", "core", "time", "none")
+# and remember the first one that works. ``time`` (all event types in the time
+# window, filtered client-side) is preferred over ``core`` because the core
+# filter cannot return crying or room-comfort events.
+_FILTER_MODES: tuple[str, ...] = ("full", "time", "core", "none")
 _CORE_CAMERA_TYPES: tuple[str, ...] = (
     "EVENT_TYPE_SERVICE_CAMERA_SOUND",
     "EVENT_TYPE_SERVICE_CAMERA_MOTION",
@@ -113,11 +136,13 @@ class AlertEvent:
     temperature: int | float | None = None
     temperature_unit: str | None = None
     source: str = "events"
+    extra_attributes: dict[str, Any] = field(default_factory=dict)
 
     def attributes(self) -> dict[str, Any]:
         """Return HA event attributes without empty values."""
+        live_source = self.source.startswith("live_")
         attrs: dict[str, Any] = {
-            "source": "owlet_cloud",
+            "source": "camera_live_stream" if live_source else "owlet_cloud",
             "owlet_event_type": self.event_type,
             "event_name": self.event_name,
             "started_at": (
@@ -131,6 +156,7 @@ class AlertEvent:
             "temperature": self.temperature,
             "temperature_unit": self.temperature_unit,
         }
+        attrs.update(self.extra_attributes)
         return {key: value for key, value in attrs.items() if value is not None}
 
 
@@ -141,8 +167,10 @@ def _alert_keys(alert: AlertEvent) -> tuple[str, ...]:
         keys.append(f"name:{alert.event_name}")
     if alert.started_at is not None:
         stamp = alert.started_at.astimezone(timezone.utc).isoformat(timespec="seconds")
+    elif alert.event_name:
+        stamp = f"name:{alert.event_name}"
     else:
-        stamp = ""
+        stamp = f"raw:{alert.event_type}:{alert.notes}:{alert.clip_stream}"
     keys.append(f"{alert.profile_id}:{alert.kind}:{stamp}")
     return tuple(dict.fromkeys(keys))
 
@@ -163,6 +191,48 @@ def _profile_id_from_ref(value: Any) -> str | None:
     return parts[-1]
 
 
+def _camera_kind_from_text(*values: Any) -> str | None:
+    """Classify camera alert kinds from event type names or notes/titles."""
+    for value in values:
+        text = to_text(value)
+        if text is None:
+            continue
+        upper = text.upper()
+        if "CRY" in upper:
+            return "crying"
+        if "SOUND" in upper or "AUDIO" in upper:
+            return "sound"
+        if "MOTION" in upper or "MOVEMENT" in upper:
+            return "motion"
+        if "TEMPERATURE" in upper or "TEMP" in upper:
+            if any(word in upper for word in ("HIGH", "HOT", "WARM")):
+                return "temperature_high"
+            if any(word in upper for word in ("LOW", "COLD", "COOL")):
+                return "temperature_low"
+        if "HUMIDITY" in upper or "HUMID" in upper or "DRY" in upper:
+            if any(word in upper for word in ("HIGH", "HUMID")):
+                return "humidity_high"
+            if any(word in upper for word in ("LOW", "DRY")):
+                return "humidity_low"
+        if "COMFORT" in upper or "DISCOMFORT" in upper:
+            return "room_comfort"
+    return None
+
+
+def _classify_camera_event(raw_type: str | None, *text_values: Any) -> str | None:
+    if raw_type:
+        upper = raw_type.strip().upper()
+        exact = ALERT_EVENT_TYPE_TO_KIND.get(upper)
+        if exact is not None:
+            return exact
+        if "SOCK" in upper or "PROFILE" in upper or "SLEEP" in upper:
+            # Sock/profile events are not camera alerts even if their notes
+            # mention crying or movement.
+            return None
+        return _camera_kind_from_text(raw_type, *text_values)
+    return _camera_kind_from_text(*text_values)
+
+
 def _parse_event_time(*values: Any) -> datetime | None:
     for value in values:
         parsed = parse_dt(value)
@@ -181,9 +251,10 @@ def _alert_from_cloud_event(
     service_profiles: dict[str, str] | None = None,
 ) -> AlertEvent | None:
     raw_type = to_text(raw.get("eventType"))
-    if raw_type is None:
-        return None
-    kind = ALERT_EVENT_TYPE_TO_KIND.get(raw_type)
+    notes = to_text(raw.get("notes")) or to_text(raw.get("title")) or to_text(
+        raw.get("message")
+    )
+    kind = _classify_camera_event(raw_type, notes)
     if kind is None:
         return None
     profile_id = _profile_id_from_ref(raw.get("profile"))
@@ -206,7 +277,7 @@ def _alert_from_cloud_event(
         ended_at=ended,
         event_type=raw_type,
         event_name=to_text(raw.get("name")),
-        notes=to_text(raw.get("notes")),
+        notes=notes,
         temperature=to_num(raw.get("temperature")),
         temperature_unit=to_text(raw.get("temperatureUnit")),
         source="events",
@@ -244,8 +315,8 @@ def _alert_from_cry_report(
 
 def _alert_from_clip(profile_id: str, clip: ClipInfo) -> AlertEvent | None:
     kind = CLIP_EVENT_KINDS.get(clip.event_label or "")
-    if kind is None and clip.event_type:
-        kind = ALERT_EVENT_TYPE_TO_KIND.get(clip.event_type)
+    if kind is None:
+        kind = _classify_camera_event(clip.event_type)
     if kind is None:
         return None
     return AlertEvent(
@@ -294,15 +365,78 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
         self._seen_order: deque[str] = deque()
         self._events_skip_until: datetime | None = None
         self._filter_mode = "full"
-        self.recent_alerts: deque[dict[str, Any]] = deque(maxlen=15)
+        self._closed = False
+
+        def _option(key: str, default: Any) -> Any:
+            return entry.options.get(key, entry.data.get(key, default))
+
+        def _float_option(key: str, default: float, low: float, high: float) -> float:
+            try:
+                value = float(_option(key, default))
+            except (TypeError, ValueError):
+                value = default
+            return max(low, min(high, value))
+
+        self._live_detection_enabled = bool(
+            _option(CONF_LIVE_DETECTION, DEFAULT_LIVE_DETECTION)
+        )
+        self._sound_threshold_db = _float_option(
+            CONF_SOUND_THRESHOLD_DB,
+            DEFAULT_SOUND_THRESHOLD_DB,
+            MIN_SOUND_THRESHOLD_DB,
+            MAX_SOUND_THRESHOLD_DB,
+        )
+        comfort_temp_min = _float_option(
+            CONF_COMFORT_TEMPERATURE_MIN,
+            DEFAULT_COMFORT_TEMPERATURE_MIN,
+            MIN_COMFORT_TEMPERATURE,
+            MAX_COMFORT_TEMPERATURE,
+        )
+        comfort_temp_max = _float_option(
+            CONF_COMFORT_TEMPERATURE_MAX,
+            DEFAULT_COMFORT_TEMPERATURE_MAX,
+            MIN_COMFORT_TEMPERATURE,
+            MAX_COMFORT_TEMPERATURE,
+        )
+        if comfort_temp_max <= comfort_temp_min:
+            comfort_temp_min = DEFAULT_COMFORT_TEMPERATURE_MIN
+            comfort_temp_max = DEFAULT_COMFORT_TEMPERATURE_MAX
+        comfort_hum_min = _float_option(
+            CONF_COMFORT_HUMIDITY_MIN, DEFAULT_COMFORT_HUMIDITY_MIN, 0.0, 100.0
+        )
+        comfort_hum_max = _float_option(
+            CONF_COMFORT_HUMIDITY_MAX, DEFAULT_COMFORT_HUMIDITY_MAX, 0.0, 100.0
+        )
+        if comfort_hum_max <= comfort_hum_min:
+            comfort_hum_min = DEFAULT_COMFORT_HUMIDITY_MIN
+            comfort_hum_max = DEFAULT_COMFORT_HUMIDITY_MAX
+        self._comfort_settings = (
+            comfort_temp_min,
+            comfort_temp_max,
+            comfort_hum_min,
+            comfort_hum_max,
+        )
+        self._noise_detectors: dict[str, LiveNoiseDetector] = {}
+        self._environment_detectors: dict[str, LiveEnvironmentDetector] = {}
+        self._live_managers: dict[str, Any] = {}
+        self._live_removers: list[Any] = []
+        self._live_last_sensor_at: dict[str, Any] = {}
+
+        self.recent_alerts: deque[dict[str, Any]] = deque(maxlen=30)
         self.debug: dict[str, Any] = {
             "events_status": "not_polled",
             "events_error": None,
             "events_count": 0,
             "events_filter_mode": self._filter_mode,
             "events_event_types": [],
+            "events_sample": [],
             "events_matched": 0,
+            "events_new": 0,
+            "clips_events_seen": 0,
+            "clips_events_new": 0,
             "report_events_seen": 0,
+            "report_events_new": 0,
+            "live_detection_enabled": self._live_detection_enabled,
             "last_poll_at": None,
             "last_success_at": None,
         }
@@ -332,16 +466,16 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
         *,
         baseline: bool,
         new_alerts: dict[str, list[AlertEvent]],
-    ) -> None:
+    ) -> bool:
         keys = _alert_keys(alert)
         if any(key in self._seen for key in keys):
             for key in keys:
                 self._remember(key)
-            return
+            return False
         for key in keys:
             self._remember(key)
         if baseline:
-            return
+            return False
         new_alerts.setdefault(alert.profile_id, []).append(alert)
         attributes = alert.attributes()
         self.recent_alerts.appendleft(
@@ -361,6 +495,7 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
                 **attributes,
             },
         )
+        return True
 
     def _build_filter(self, mode: str, window_start: datetime) -> str | None:
         since = window_start.astimezone(timezone.utc).isoformat(timespec="seconds")
@@ -467,7 +602,9 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
         self._last_poll = now
 
         raw_types: list[str] = []
+        samples: list[dict[str, Any]] = []
         matched = 0
+        events_new = 0
         accept_after = window_start - _ACCEPT_SLACK
         for raw in raw_events:
             if not isinstance(raw, dict):
@@ -476,6 +613,15 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
             if raw_type and raw_type not in raw_types and len(raw_types) < 25:
                 raw_types.append(raw_type)
             alert = _alert_from_cloud_event(raw, profile_ids, service_profiles)
+            if len(samples) < 12:
+                samples.append(
+                    {
+                        "event_type": raw_type,
+                        "start_time": to_text(raw.get("startTime")),
+                        "mapped_kind": alert.kind if alert else None,
+                        "profile_resolved": alert.profile_id if alert else None,
+                    }
+                )
             if alert is None:
                 continue
             if alert.started_at is not None and alert.started_at < accept_after:
@@ -483,28 +629,170 @@ class OwletAlertsCoordinator(DataUpdateCoordinator[dict[str, list[AlertEvent]]])
                 # events in this poll's window are eligible.
                 continue
             matched += 1
-            self._ingest(alert, baseline=baseline, new_alerts=new_alerts)
+            if self._ingest(alert, baseline=baseline, new_alerts=new_alerts):
+                events_new += 1
         self.debug["events_event_types"] = raw_types
+        self.debug["events_sample"] = samples
         self.debug["events_matched"] = matched
+        self.debug["events_new"] = events_new
 
         report_seen = 0
+        report_new = 0
+        clips_seen = 0
+        clips_new = 0
         for profile_id, profile in camera_profiles.items():
             for alert in _alert_from_cry_report(profile_id, profile.metrics):
                 report_seen += 1
-                self._ingest(alert, baseline=baseline, new_alerts=new_alerts)
+                if self._ingest(alert, baseline=baseline, new_alerts=new_alerts):
+                    report_new += 1
             for clip in getattr(profile, "clips", None) or ():
                 alert = _alert_from_clip(profile_id, clip)
                 if alert is None:
                     continue
-                self._ingest(alert, baseline=baseline, new_alerts=new_alerts)
+                clips_seen += 1
+                if self._ingest(alert, baseline=baseline, new_alerts=new_alerts):
+                    clips_new += 1
         self.debug["report_events_seen"] = report_seen
+        self.debug["report_events_new"] = report_new
+        self.debug["clips_events_seen"] = clips_seen
+        self.debug["clips_events_new"] = clips_new
 
         return new_alerts
 
+    def attach_live_manager(self, profile_id: str, manager: Any) -> None:
+        """Process live camera telemetry for deterministic detections."""
+        if not self._live_detection_enabled or self._closed:
+            return
+        if profile_id in self._live_managers:
+            return
+        temp_min, temp_max, hum_min, hum_max = self._comfort_settings
+        self._noise_detectors[profile_id] = LiveNoiseDetector(
+            threshold_db=self._sound_threshold_db
+        )
+        self._environment_detectors[profile_id] = LiveEnvironmentDetector(
+            temperature_min=temp_min,
+            temperature_max=temp_max,
+            humidity_min=hum_min,
+            humidity_max=hum_max,
+        )
+        self._live_managers[profile_id] = manager
+        remove = manager.async_add_listener(
+            lambda pid=profile_id: self._handle_live_sensor_update(pid)
+        )
+        if callable(remove):
+            self._live_removers.append(remove)
+
+    def _live_alert(self, profile_id: str, detection: LiveDetection) -> AlertEvent:
+        return AlertEvent(
+            kind=detection.kind,
+            profile_id=profile_id,
+            started_at=detection.started_at,
+            ended_at=detection.ended_at,
+            event_type=detection.event_type,
+            notes=detection.notes,
+            source=detection.source,
+            extra_attributes=dict(detection.attributes),
+        )
+
+    def _handle_live_sensor_update(self, profile_id: str) -> None:
+        if self._closed:
+            return
+        manager = self._live_managers.get(profile_id)
+        if manager is None:
+            return
+        snap = getattr(manager, "snapshot", None)
+        if snap is None:
+            return
+        updated = getattr(snap, "last_sensor_update_at", None)
+        if updated is None or updated == self._live_last_sensor_at.get(profile_id):
+            return
+        self._live_last_sensor_at[profile_id] = updated
+        timestamp = (
+            updated
+            if isinstance(updated, datetime)
+            else dt_util.utcnow()
+        )
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+
+        new_alerts: dict[str, list[AlertEvent]] = {}
+        noise = self._noise_detectors.get(profile_id)
+        if noise is not None:
+            level = getattr(snap, "sound_level", None)
+            if isinstance(level, (int, float)) and not isinstance(level, bool):
+                for detection in noise.process(timestamp, float(level)):
+                    self._ingest(
+                        self._live_alert(profile_id, detection),
+                        baseline=False,
+                        new_alerts=new_alerts,
+                    )
+        environment = self._environment_detectors.get(profile_id)
+        if environment is not None:
+            temperature = getattr(snap, "temperature", None)
+            humidity = getattr(snap, "humidity", None)
+            for detection in environment.process(
+                timestamp,
+                temperature_c=(
+                    float(temperature)
+                    if isinstance(temperature, (int, float))
+                    and not isinstance(temperature, bool)
+                    else None
+                ),
+                humidity=(
+                    float(humidity)
+                    if isinstance(humidity, (int, float))
+                    and not isinstance(humidity, bool)
+                    else None
+                ),
+            ):
+                self._ingest(
+                    self._live_alert(profile_id, detection),
+                    baseline=False,
+                    new_alerts=new_alerts,
+                )
+        if new_alerts:
+            # Notify entities immediately without disturbing the cloud poll
+            # schedule (async_set_updated_data would reset the refresh timer).
+            self.data = new_alerts
+            self.async_update_listeners()
+
+    def async_close(self) -> None:
+        """Remove live telemetry listeners on config-entry unload."""
+        self._closed = True
+        for remove in self._live_removers:
+            try:
+                remove()
+            except Exception:  # noqa: BLE001 - best-effort cleanup
+                pass
+        self._live_removers.clear()
+        self._live_managers.clear()
+        self._noise_detectors.clear()
+        self._environment_detectors.clear()
+        self._live_last_sensor_at.clear()
+
     def diagnostics(self) -> dict[str, Any]:
-        """Return safe diagnostics for alert polling."""
+        """Return safe diagnostics for alert polling and live detection."""
+        live_profiles: dict[str, Any] = {}
+        for profile_id in self._live_managers:
+            noise = self._noise_detectors.get(profile_id)
+            environment = self._environment_detectors.get(profile_id)
+            live_profiles[profile_id] = {
+                "noise": noise.diagnostics() if noise is not None else None,
+                "environment": (
+                    environment.diagnostics() if environment is not None else None
+                ),
+            }
         return {
             **self.debug,
+            "live_detection": {
+                "enabled": self._live_detection_enabled,
+                "sound_threshold_db": self._sound_threshold_db,
+                "comfort_temperature_min": self._comfort_settings[0],
+                "comfort_temperature_max": self._comfort_settings[1],
+                "comfort_humidity_min": self._comfort_settings[2],
+                "comfort_humidity_max": self._comfort_settings[3],
+                "profiles": live_profiles,
+            },
             "seen_events": len(self._seen),
             "recent_alerts": list(self.recent_alerts),
         }

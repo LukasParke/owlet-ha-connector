@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0]
+- **Deterministic local detections** from live camera telemetry (bypassing Owlet's cloud detection when needed):
+  - `live_detection.py` adds a noise-floor-adaptive sound detector (default 55 dB threshold, 20 s episode gap) and a sustained-loud-noise `Cry detected` heuristic (3 loud samples within 45 s, 60 s re-arm gap), plus live temperature/humidity room-comfort detectors (3 consecutive samples outside configured ranges, hysteresis).
+  - Detections feed the existing `Sound detected`, `Cry detected` and `Room comfort alert` binary sensors immediately via native manager listeners, with `source: camera_live_stream`, detector metrics (`level_db`, `baseline_db`, `threshold_db`, `peaks`, temperature/humidity limits) and a `recent_detections` attribute (last 10 detections per sensor).
+  - New **Alerts & live detection** options page: enable/disable live detections, sound threshold (dB), comfort temperature/humidity min/max. Enabled by default.
+- **Cloud events feed fixes** (for motion and extra cloud events): filter fallback order changed to `full → time → core → none` so accounts rejecting specific camera event-type filters no longer fall back to a sound/motion-only filter that excludes crying; broader event-type classification (substring/notes fallback for camera events); longer overlap/accept windows; richer diagnostics (`events_sample`, `events_new`, `clips_events_*`, `report_events_*`, live detector state).
+- Tests: 245 tests (new detector unit tests, live-telemetry integration tests and event-classification fallback tests); docs updated.
+
 ## [0.8.4]
 - Pinned `pycares==4.5.0` in the legacy CI job: newer pycares releases spawn a daemon DNS thread that the older pytest-homeassistant plugin treats as a leaked thread during teardown.
 

@@ -341,6 +341,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 managers_by_dsn[profile.camera_dsn] = manager
             runtime.native_managers[profile_id] = manager
 
+    if runtime.alerts is not None:
+        for profile_id, manager in runtime.native_managers.items():
+            runtime.alerts.attach_live_manager(profile_id, manager)
+
     entry.runtime_data = runtime
 
     # Create the account ("hub") device so profile and sock devices can
@@ -400,6 +404,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime: OwletRuntimeData | None = entry.runtime_data
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded and runtime is not None:
+        if runtime.alerts is not None:
+            runtime.alerts.async_close()
         if runtime.bridge is not None:
             await runtime.bridge.async_shutdown()
         for manager in set(runtime.native_managers.values()):

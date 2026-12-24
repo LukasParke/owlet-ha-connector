@@ -45,7 +45,7 @@ static reverse engineering (see [`docs/reverse-engineering-report.md`](docs/reve
 | **Statistics backfill** (recorder) | Imports Owlet's hourly room-environment history, 7-day daily aggregates and past nightly sleep reports into Home Assistant long-term statistics, so history graphs are filled in immediately and new hourly points are added on every poll |
 | Camera clips (Owlet clip list + AWS Kinesis Video, with the cloud poll) | Latest recorded clip per camera as the **camera entity fallback** (HLS stream + still image decoded from the MP4), clip sensors (latest clip start/event, 7-day clip count), clip count/event/name/stream attributes, cry events with clip references |
 | **Native live video** (embedded TUTK runtime, default enabled) | **Live H.264 video with AAC audio in the camera entity** (loopback MPEG-TS source for HA stream; audio on by default), live JPEG snapshots, an **audio-only stream** (loopback `/owlet-cam.aac`, authenticated HA URL + media source), runtime status + probe diagnostics, and optional live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal; native Home Assistant device classes/units, Wi-Fi as diagnostic) emitted by the camera during the stream session |
-| **Camera alerts** (polled every 30 s by default) | Owlet camera alerts as Home Assistant **binary sensors**: `Cry detected`, `Sound detected`, `Motion detected`, `Room comfort alert` (temperature/humidity high/low) — `off`/`on` with auto-clear, fed from Owlet's account event feed, recorded-clip events and cry-report events, plus an `owlet_connect_alert` bus event for automations |
+| **Camera alerts** (deterministic live detection + cloud polling) | Home Assistant **binary sensors**: `Cry detected`, `Sound detected`, `Motion detected`, `Room comfort alert` — `off`/`on` with auto-clear and `recent_detections`. Sound/cry-like and room-comfort detections come from deterministic live room-noise/temperature/humidity detectors (enabled by default, ~2 s samples, tunable thresholds); motion and extra cry/sound events are merged from Owlet's event feed, recorded clips and cry report. Each alert also fires an `owlet_connect_alert` bus event. |
 | Optional Owlet-To-Rtsp bridge (default 10 s live-sensor poll) | Live RTSP stream + bridge live JPEG snapshots + live room sensors (temperature, humidity, noise, brightness, Wi-Fi signal) — alternative/fallback when not using the embedded runtime |
 | Ayla cloud (live, default every 30 s) | Oxygen saturation, heart rate, 10-minute oxygen average, skin temperature (°C), perfusion index, sleep state (enum), body position, sock battery, battery time remaining, last reading time, base-station state, charging/connection status, Bluetooth RSSI, alarm thresholds/masks; binary sensors for connectivity, awake, base-station power and the sock's alarm bit field; a **Base station** on/off switch |
 
@@ -105,6 +105,7 @@ Options (configurable later from the integration's **Configure** button, which o
 | Enable native live video streaming (embedded TUTK helper) | on | Use the embedded native runtime for live video/snapshots/live sensors (runtime is prepared automatically). |
 | Enable native live stream audio (AAC-LC) | on | Incoming camera audio (AAC-LC, 8 kHz mono) in the native live stream and the audio-only stream. Turn off for video-only streaming. Existing v1 entries are migrated to on. |
 | Enable native live room sensors | on | Expose the helper's live room sensors while the native stream is active. |
+| Live detections (Alerts & comfort page) | on | Deterministic Sound/Cry-like/Room-comfort alerts from live room noise, temperature and humidity, with tunable sound threshold (55 dB default) and comfort ranges (16–26 °C, 25–70 %). |
 | Keep native camera session warm (fast live view) | on | Pre-connects the native camera stream once the runtime is ready and keeps it connected, caching the current H.264 GOP in the loopback server so live view opens almost immediately. The camera allows one session, so the Owlet phone app may be unable to stream while HA holds it warm; turn off if you use the phone app for live view. |
 | Native idle disconnect timeout | `120` s | When keep-warm is off: how long the native camera session stays connected after the last viewer leaves (10–3600 s). Reopening within this window is instant. |
 | Automatically prepare native runtime (download + cache) | on | On first setup downloads the pinned Owlet Dream 3.36.0 bundle from APKPure (~230 MB), validates the ThroughTek library hashes, extracts/caches them privately, provisions `qemu-aarch64` on x86_64 hosts and downloads the helper from the `helper-0.9.4` release. Later restarts/updates reuse the cache. |
@@ -211,7 +212,7 @@ Home Assistant 2025.1 and newer.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt   # Home Assistant 2026.10 test stack
-pytest                                 # 235 tests
+pytest                                 # 245 tests
 ```
 
 Layout:
@@ -228,7 +229,8 @@ custom_components/owlet_connect/
   sensor.py          live + cloud sensor entities
   sensor_specs.py    declarative sensor specs (units, classes, precision, attributes)
   binary_sensor.py   sock/cloud/detection binary sensors (alerts with auto-clear)
-  alerts.py          camera alert polling/merging (events feed, clips, cry report)
+  alerts.py          camera alert coordinator (live detections + cloud events)
+  live_detection.py  deterministic live noise/cry-heuristic/room-comfort detectors
   audio.py           authenticated audio-only HTTP proxy for native camera audio
   media_source.py    "Owlet Connect" audio-only media source
   switch.py          base station on/off switch
@@ -245,8 +247,8 @@ custom_components/owlet_connect/
   entity_cleanup.py  shared entity-registry reconciliation helper
   diagnostics.py     redacted diagnostics
 scripts/owlet_cli.py standalone probe
-tests/               pytest suite (extract, specs, api, aws, ayla, native runtime,
-                     audio, alerts, split HA integration domains, CLI); 235 tests
+tests/               pytest suite (extract, specs, detectors, api, aws, ayla, native
+                     runtime, audio, alerts, live detections, split HA integration domains, CLI); 245 tests
 docs/                entities, architecture, native runtime, troubleshooting
 ```
 

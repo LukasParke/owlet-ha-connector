@@ -79,24 +79,28 @@ Camera attributes also include `audio_status` (when native audio is enabled),
 
 ### Camera alerts (`binary_sensor.owlet_<name>_…`)
 
-For every profile with a camera, four **binary sensors** turn Owlet's camera
-alerts into clear `off`/`on` detections for dashboards, automations and
-notifications (no `unknown` state):
+For every profile with a camera, four **binary sensors** expose clear
+`off`/`on` detections for dashboards, automations and notifications (no
+`unknown` state):
 
-| Entity | Alert types (`alert_type` attribute) | Owlet alert |
+| Entity | Alert types (`alert_type` attribute) | Typical source |
 |---|---|---|
-| `Cry detected` | `crying` | Cry detection notification |
-| `Sound detected` | `sound` | Sound detection notification |
-| `Motion detected` | `motion` | Motion detection notification |
-| `Room comfort alert` | `temperature_high`, `temperature_low`, `humidity_high`, `humidity_low` | Room comfort / Sleep Assist notifications |
+| `Cry detected` | `crying` | Local sustained loud-noise heuristic; cloud cry report/clips |
+| `Sound detected` | `sound` | Local live room-noise spike; cloud events/clips |
+| `Motion detected` | `motion` | Owlet cloud events/clips |
+| `Room comfort alert` | `temperature_high`, `temperature_low`, `humidity_high`, `humidity_low`, `room_comfort` | Local live temperature/humidity thresholds; cloud events |
 
-The sensors are `off` normally and switch to `on` when a new alert arrives,
+The sensors are `off` normally and switch to `on` when a new detection arrives,
 auto-clearing after a short hold (90 s for cry, 60 s for sound/motion, 5 min
-for room comfort; a new alert extends the hold). Each new alert also fires an
-`owlet_connect_alert` bus event with `entry_id`, `profile_id`, `alert_type` and
-the event attributes (`owlet_event_type`, `event_name`, `started_at`,
-`ended_at`, `clip_stream`, `notes`, `temperature`, `temperature_unit`,
-`source`, `last_detected_at`). Example automation:
+for room comfort; a new alert extends the hold). Each entity keeps a
+`recent_detections` attribute (last 10 detections with timestamps/details) so
+repeated alerts remain visible even when they occur within one hold window.
+Each new alert also fires an `owlet_connect_alert` bus event with `entry_id`,
+`profile_id`, `alert_type`, `source` (`camera_live_stream` for local
+detections, `owlet_cloud` for cloud sources) and the detection attributes
+(`owlet_event_type`, `started_at`, `notes`, `level_db`, `baseline_db`,
+`threshold_db`, `temperature`, `humidity`, `event_name`, `clip_stream`, …).
+Example automation:
 
 ```yaml
 alias: Owlet camera alerts
@@ -115,32 +119,62 @@ action:
       message: "{{ state_attr(trigger.entity_id, 'notes') or 'Owlet camera alert' }}"
 ```
 
-Alert sources, merged and deduplicated by event name/start time:
+#### Deterministic local detections (bypasses Owlet detection)
+
+While the native stream/sensors are active the helper reports live room noise
+(dB, ~every 2 s), temperature and humidity. When **Live detections** is enabled
+(default), the integration runs deterministic detectors on that telemetry
+independently of Owlet's cloud detection:
+
+* **Sound detected (`live_noise`)** — a slowly adapting noise floor is tracked
+  from quiet samples; a sample is loud when it reaches
+  `max(sound_threshold_db, baseline + 15 dB)` (default threshold 55 dB). Each
+  loud episode emits one `sound` detection with `level_db`, `baseline_db`,
+  `threshold_db`. Re-arms after 20 s without loud samples.
+* **Cry detected (`live_noise` heuristic)** — sustained loud noise: at least
+  **3 loud samples within 45 s** emits one `crying` detection (attributes
+  `peaks`, `window_seconds`) and stays active while loud bursts continue
+  (re-arms after 60 s quiet). This is intentionally a deterministic acoustic
+  heuristic, not an AI cry classifier — tune `sound_threshold_db` in
+  **Options → Live detections & comfort thresholds**.
+* **Room comfort alert (`live_environment`)** — live temperature/humidity three
+  consecutive samples outside the configured thresholds (defaults 16–26 °C and
+  25–70 %), with hysteresis to avoid flapping. Emits
+  `temperature_high`/`temperature_low`/`humidity_high`/`humidity_low` with the
+  measured value and limits; re-arms when conditions return to range.
+* **Motion detected** still comes from Owlet's cloud events/clips (there is no
+  local video motion detector).
+
+Local detections are emitted immediately (no `alert_interval` delay) and
+recorded in diagnostics under `alerts.live_detection`
+(`profiles.<id>.noise` / `.environment` state, baseline, thresholds).
+
+#### Owlet cloud sources (still merged as fallback)
 
 * Owlet's account events feed (`GET v2/accounts/{accountId}/events`) polled
-  every `alert_interval` seconds (default 30 s). The request starts with a
-  filter containing all camera alert event types and falls back automatically
-  to progressively simpler filters (`core` sound/motion types, `time`-only,
-  then unfiltered) if the API rejects newer event types; the first working mode
-  is remembered. Events can be account-level (no profile field) on
-  single-camera accounts and are matched through the service when needed.
+  every `alert_interval` seconds (default 30 s). The request tries the full
+  camera event-type filter first, then a **time-only filter** (all event types
+  in the window, filtered client-side — avoids excluding crying/room-comfort
+  types rejected by the filter parser), then core sound/motion, then
+  unfiltered, remembering the first mode that works. Event kinds are classified
+  from exact type names and, for camera events, from substrings/notes as a
+  fallback.
 * Recorded-clip events (`cry`/`sound`/`motion`) already fetched by the cloud
-  coordinator.
+  coordinator, when clips exist.
 * Cry-report events (Cry Detection) from `insights.cryReport`, when the report
   contains events.
 
 Events already present when Home Assistant starts are recorded as seen without
-firing (no notification flood on restart). Only profiles that have a camera
-get alert sensors.
+firing. Cloud events and local detections are deduplicated by name/start time
+where applicable.
 
 > Owlet's own push notifications are delivered through Firebase Cloud
-> Messaging, which Home Assistant cannot receive directly; cloud polling adds
-> up to `alert_interval` seconds of latency and the events must exist in the
-> account feed/clips/cry report. Diagnostics (`alerts.events_status`,
-> `events_filter_mode`, `events_error`, `events_count`, `events_event_types`,
-> `events_matched`, `report_events_seen`, `recent_alerts`) show exactly what
-> each source returned. Legacy v0.6.0 `event.*` alert entities are removed
-> automatically on upgrade.
+> Messaging, which Home Assistant cannot receive directly; the integration
+> polls cloud sources and combines them with the deterministic live detectors
+> above. Diagnostics (`alerts.events_status`, `events_filter_mode`,
+> `events_error`, `events_count`, `events_event_types`, `events_sample`,
+> `events_matched`, `events_new`, `clips_events_seen`, `report_events_seen`,
+> `live_detection`, `recent_alerts`) show exactly what each source returned.
 
 ### Cloud sensors (per profile, `sensor.owlet_<name>_…`)
 

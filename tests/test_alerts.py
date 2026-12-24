@@ -77,6 +77,7 @@ async def test_camera_alerts_fire_binary_sensors_and_bus_event(
         "temperature_low",
         "humidity_high",
         "humidity_low",
+        "room_comfort",
     }
 
     bus_events: list[dict] = []
@@ -223,10 +224,10 @@ async def test_initial_event_feed_is_baseline_only(
     await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_event_filter_falls_back_to_core_camera_types(
+async def test_event_filter_falls_back_to_time_then_core(
     hass: HomeAssistant, aioclient_mock
 ):
-    """Accounts that reject newer event types in the filter still get alerts."""
+    """Accounts rejecting event-type filters still receive all event types."""
     from urllib.parse import parse_qs, urlsplit
 
     now = dt_util.utcnow()
@@ -237,7 +238,7 @@ async def test_event_filter_falls_back_to_core_camera_types(
         query = parse_qs(urlsplit(str(url)).query)
         filter_value = query.get("filter", [""])[0]
         state["filters"].append(filter_value)
-        if "CAMERA_CRYING" in filter_value:
+        if "eventType=" in filter_value and "CAMERA_CRYING" in filter_value:
             return AiohttpClientMockResponse(
                 method=method, url=url, status=400, json={"message": "unknown eventType"}
             )
@@ -252,19 +253,62 @@ async def test_event_filter_falls_back_to_core_camera_types(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     alerts = entry.runtime_data.alerts
-    assert alerts.debug["events_filter_mode"] == "core"
+    # full filter rejected -> time-only filter succeeds (all event types).
+    assert alerts.debug["events_filter_mode"] == "time"
     assert alerts.debug["events_status"] == "ok"
-    assert any("EVENT_TYPE_SERVICE_CAMERA_SOUND" in f for f in state["filters"])
     assert any("EVENT_TYPE_SERVICE_CAMERA_CRYING" in f for f in state["filters"])
+    assert any(
+        f.startswith("(startTime >=") and "eventType=" not in f
+        for f in state["filters"]
+    )
 
-    state["events"] = [_event("EVENT_TYPE_SERVICE_CAMERA_SOUND", "evt-sound-2", iso)]
+    # A crying event now comes through even though the specific filter failed.
+    state["events"] = [
+        _event("EVENT_TYPE_SERVICE_CAMERA_CRYING", "evt-cry-time-filter", iso)
+    ]
     await alerts.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get(ALERT_ENTITIES[1]).state == "on"
-    # The working filter mode is remembered, so the rejected filter is not retried.
+    assert hass.states.get(ALERT_ENTITIES[0]).state == "on"
+    assert alerts.debug["events_filter_mode"] == "time"
     count = len(state["filters"])
     await alerts.async_refresh()
     assert all("CAMERA_CRYING" not in f for f in state["filters"][count:])
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_event_filter_falls_back_to_core_when_time_rejected(
+    hass: HomeAssistant, aioclient_mock
+):
+    """If time-only filters are rejected too, core sound/motion still works."""
+    from urllib.parse import parse_qs, urlsplit
+
+    now = dt_util.utcnow()
+    iso = now.isoformat(timespec="seconds")
+    state = {"events": []}
+
+    async def _events_side_effect(method, url, data):
+        query = parse_qs(urlsplit(str(url)).query)
+        filter_value = query.get("filter", [""])[0]
+        if "eventType=" not in filter_value or "CAMERA_CRYING" in filter_value:
+            return AiohttpClientMockResponse(
+                method=method, url=url, status=400, json={"message": "bad filter"}
+            )
+        return AiohttpClientMockResponse(
+            method=method, url=url, json={"events": state["events"]}
+        )
+
+    aioclient_mock.get(EVENTS_RE, side_effect=_events_side_effect)
+    register_cloud(aioclient_mock)
+    entry = _make_entry(data={CONF_ENABLE_AYLA: False})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    alerts = entry.runtime_data.alerts
+    assert alerts.debug["events_filter_mode"] == "core"
+    state["events"] = [_event("EVENT_TYPE_SERVICE_CAMERA_SOUND", "evt-sound-core", iso)]
+    await alerts.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(ALERT_ENTITIES[1]).state == "on"
     await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -355,3 +399,62 @@ def test_alert_helpers_map_clip_events_and_dedupe_keys():
         event_label="EVENT_TYPE_SERVICE_CAMERA_UNSPECIFIED",
     )
     assert _alert_from_clip("profile-1", unknown) is None
+
+
+def test_cloud_event_classification_handles_variants_and_rejects_sock_alerts():
+    from custom_components.owlet_connect.alerts import (
+        _alert_from_clip,
+        _alert_from_cloud_event,
+    )
+
+    profile = "accounts/acct/profiles/profile-1"
+    # Unknown camera event variant with the same keywords is classified.
+    alert = _alert_from_cloud_event(
+        {
+            "name": "accounts/acct/events/evt-cry-variant",
+            "profile": profile,
+            "eventType": "EVENT_TYPE_CAMERA_CRYING_V2",
+            "startTime": "2026-12-24T02:00:00+00:00",
+        },
+        {"profile-1"},
+    )
+    assert alert is not None and alert.kind == "crying"
+
+    # Camera event without a profile resolves on a single-camera account.
+    alert = _alert_from_cloud_event(
+        {
+            "eventType": "SOME_FUTURE_CAMERA_EVENT",
+            "notes": "Sound detected in nursery",
+            "startTime": "2026-12-24T02:01:00+00:00",
+        },
+        {"profile-1"},
+    )
+    assert alert is not None
+    assert alert.kind == "sound"
+    assert alert.profile_id == "profile-1"
+
+    # Sock/profile alerts (with crying-related notes) are ignored.
+    assert (
+        _alert_from_cloud_event(
+            {
+                "name": "accounts/acct/events/evt-sock",
+                "profile": profile,
+                "eventType": "EVENT_TYPE_PROFILE_LOW_OX_ALRT",
+                "notes": "Crying or moving naturally affecting readings",
+                "startTime": "2026-12-24T02:02:00+00:00",
+            },
+            {"profile-1"},
+        )
+        is None
+    )
+
+    # Unknown clip event variants with camera keywords work too.
+    clip = ClipInfo(
+        stream="stream-1",
+        start=datetime(2026, 12, 24, 2, 0, tzinfo=timezone.utc),
+        end=datetime(2026, 12, 24, 2, 0, tzinfo=timezone.utc),
+        event_type="EVENT_TYPE_CAMERA_CRY_V2",
+        event_label=None,
+    )
+    clip_alert = _alert_from_clip("profile-1", clip)
+    assert clip_alert is not None and clip_alert.kind == "crying"
