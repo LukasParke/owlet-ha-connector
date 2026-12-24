@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.3]
+- **Live view stays connected across producer stalls/reconnects.** Long helper/relay outages no longer make Home Assistant's stream worker reject the stream for a >30 s timestamp discontinuity and fall back to the camera's still frame:
+  - The muxer now maintains a shared media timeline offset: any gap between producer events longer than 2 s is capped to 2 s for both video and audio, preserving A/V sync and keeping every DTS step far below HA's 30 s limit. Short hiccups resync after 1 s instead of 2 s.
+  - Helper reconnect backoff now starts at 2 s (`2, 4, 8, …` capped at 300 s) instead of 30 s, so live video recovers much sooner after a session interruption.
+  - The loopback subscriber queue increased from 64 to 256 payloads (~11 s buffer) to absorb transient local stalls instead of disconnecting the HA stream worker; diagnostics now report `stream_overflow_disconnects` so slow-consumer drops are visible.
+- Tests: 263 tests (added long-outage timestamp-continuity test).
+
 ## [0.10.2]
 - **Smoother native live video and audio.** The loopback MPEG-TS muxer no longer stamps raw arrival times, which turned helper/relay/QEMU delivery jitter into bursts of frames with 2 ms timestamps and ~200 ms gaps:
   - Video PTS now runs from an adaptive ~15 fps phase-locked loop (capped per-frame correction plus slow interval tracking, resyncing only after a >2 s stall). Bursty or jittery frame delivery is emitted with steady frame spacing, and other camera frame rates adapt automatically.

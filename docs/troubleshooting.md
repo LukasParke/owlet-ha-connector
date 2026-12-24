@@ -97,7 +97,11 @@
   mean the camera/uplink is dropping packets or the host is CPU-starved (the
   helper runs under QEMU on x86_64); disabling native live sensors reduces
   helper polling, and the `stream:` `ll_hls` settings in
-  [native-runtime.md](native-runtime.md) can shorten frontend buffering.
+  [native-runtime.md](native-runtime.md) can shorten frontend buffering. If the
+  live view falls back to a still frame after a longer outage, check
+  `stream_reconnect_count` and `stream_overflow_disconnects` in diagnostics;
+  outages are capped to a 2 s timestamp gap and helpers reconnect after 2 s so
+  viewers recover automatically.
 * **Camera alerts are polled, not pushed.** Owlet's push notifications use
   Firebase Cloud Messaging (not receivable by Home Assistant), so the
   integration polls the account event feed and clips instead: expect up to

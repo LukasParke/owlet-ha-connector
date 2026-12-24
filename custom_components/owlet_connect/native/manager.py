@@ -235,7 +235,7 @@ class OwletRuntimeManager:
         keep_warm: bool = False,
         idle_disconnect_timeout: float = 60.0,
         no_frame_timeout: float = 15.0,
-        reconnect_backoff: float = 30.0,
+        reconnect_backoff: float = 2.0,
         retain_application: bool = False,
         enable_audio: bool = DEFAULT_ENABLE_AUDIO,
         enable_local_sensors: bool = DEFAULT_EXPERIMENTAL_LOCAL_SENSORS,
@@ -328,6 +328,11 @@ class OwletRuntimeManager:
     def local_sensors_enabled(self) -> bool:
         """Return whether the optional embedded telemetry path is enabled."""
         return self._local_sensors_enabled
+
+    @property
+    def stream_overflow_disconnects(self) -> int:
+        """Return how many local stream consumers were dropped as slow."""
+        return self._stream_server.overflow_disconnects
 
     def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Register a synchronous state listener."""

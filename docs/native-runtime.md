@@ -97,8 +97,11 @@ Dream app archive containing x86_64 libraries).
 * `audio_status` is exposed on the camera entity (`streaming` when frames are
   arriving) and in `sensor.owlet_<name>_native_video_status` / diagnostics;
   audio failures are isolated and never stop the video track. Diagnostics also
-  report rolling `stream_fps`, `stream_max_frame_gap_ms`, `audio_fps` and
-  `audio_max_frame_gap_ms` under `native.managers[]`.
+  report rolling `stream_fps`, `stream_max_frame_gap_ms`, `audio_fps`,
+  `audio_max_frame_gap_ms` and `stream_overflow_disconnects` under
+  `native.managers[]`. Long producer outages are capped to a 2 s media
+  timeline gap (shared by video and audio) so existing Home Assistant stream
+  workers stay connected, and helper reconnects start with a 2 s backoff.
 * **Audio-only stream.** With native audio enabled, the loopback server also
   serves `/owlet-cam.aac` (raw ADTS/LOAS AAC, no video). Home Assistant
   proxies it at the authenticated path

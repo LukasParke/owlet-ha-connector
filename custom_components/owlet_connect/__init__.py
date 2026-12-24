@@ -328,7 +328,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     keep_warm=keep_warm,
                     idle_disconnect_timeout=idle_timeout,
                     no_frame_timeout=15.0,
-                    reconnect_backoff=30.0,
+                    reconnect_backoff=2.0,
                     enable_audio=enable_audio,
                     enable_local_sensors=enable_sensors,
                 )

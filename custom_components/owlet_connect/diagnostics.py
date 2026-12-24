@@ -207,6 +207,9 @@ async def async_get_config_entry_diagnostics(
                 "stream_fps": snap.stream_fps,
                 "stream_max_frame_gap_ms": snap.stream_max_frame_gap_ms,
                 "stream_reconnect_count": snap.stream_reconnect_count,
+                "stream_overflow_disconnects": getattr(
+                    manager, "stream_overflow_disconnects", None
+                ),
                 "audio_status": snap.audio_status,
                 "audio_frames": snap.audio_frames,
                 "audio_fps": snap.audio_fps,

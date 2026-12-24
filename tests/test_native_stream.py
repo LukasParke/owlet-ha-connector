@@ -447,3 +447,67 @@ def test_adts_helpers_reject_malformed_and_parse_16khz_duration() -> None:
     header[2] = (header[2] & 0xC3) | (8 << 2)
     frame = bytes(header) + b"aac!"
     assert stream_module._adts_frame_duration_ticks(frame) == 5_760
+
+
+def test_muxer_caps_long_producer_stalls_below_ha_timestamp_limit() -> None:
+    """Helper/relay outages must not create >30 s DTS jumps for HA stream workers."""
+    clock = {"now": 0.0}
+    muxer = _MpegTsMuxer(audio_enabled=True, clock=lambda: clock["now"])
+    output = bytearray()
+    frame = _adts_header(4) + b"aac!"
+
+    events: list[tuple[float, str, int]] = []
+    for index in range(20):
+        events.append((index / 15, "video", index))
+    for index in range(10):
+        events.append((index * 0.128, "audio", index))
+    # Simulate a 45 s camera/helper outage followed by a reconnect.
+    base = 45.0
+    for offset in range(10):
+        events.append((base + offset / 15, "video", 20 + offset))
+    for offset in range(10):
+        events.append((base + 0.01 + offset * 0.128, "audio", 10 + offset))
+    events.sort(key=lambda item: (item[0], item[1]))
+
+    for now, kind, index in events:
+        clock["now"] = now
+        if kind == "video":
+            random_access = index in (0, 20)
+            output.extend(
+                muxer.mux_access_unit(
+                    SPS + PPS + IDR if random_access else PFRAME,
+                    random_access=random_access,
+                )
+            )
+        else:
+            output.extend(muxer.mux_audio_access_unit(frame))
+
+    video_pts = _pes_pts_values(bytes(output), pid=0x100)
+    audio_pts = _pes_pts_values(bytes(output), pid=0x101)
+    assert len(video_pts) == 30
+    assert len(audio_pts) == 20
+    assert all(
+        video_pts[index + 1] > video_pts[index]
+        for index in range(len(video_pts) - 1)
+    )
+    assert all(
+        audio_pts[index + 1] > audio_pts[index]
+        for index in range(len(audio_pts) - 1)
+    )
+    video_gaps = [
+        video_pts[index + 1] - video_pts[index]
+        for index in range(len(video_pts) - 1)
+    ]
+    audio_gaps = [
+        audio_pts[index + 1] - audio_pts[index]
+        for index in range(len(audio_pts) - 1)
+    ]
+    # The outage becomes a <= ~2 s timeline gap, far below HA's 30 s limit,
+    # and both tracks advance by the same capped gap to preserve sync.
+    outage_video_gap = video_gaps[19]
+    outage_audio_gap = audio_gaps[9]
+    assert 1.5 * 90_000 < outage_video_gap < 2.3 * 90_000
+    assert 1.5 * 90_000 < outage_audio_gap < 2.3 * 90_000
+    assert abs(outage_video_gap - outage_audio_gap) < 0.3 * 90_000
+    assert max(video_gaps) < 30 * 90_000
+    assert max(audio_gaps) < 30 * 90_000

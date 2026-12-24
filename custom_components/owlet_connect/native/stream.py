@@ -10,7 +10,7 @@ from typing import Final
 
 _MAX_REQUEST_HEADERS: Final = 8192
 _MAX_GOP_BYTES: Final = 16 * 1024 * 1024
-_SUBSCRIBER_QUEUE_DEPTH: Final = 64
+_SUBSCRIBER_QUEUE_DEPTH: Final = 256
 _CLIENT_WRITE_TIMEOUT: Final = 10.0
 _CLIENT_CLOSE_TIMEOUT: Final = 1.0
 _CLIENT_TASK_STOP_TIMEOUT: Final = 3.0
@@ -44,7 +44,8 @@ _MAX_VIDEO_FRAME_TICKS: Final = _PTS_CLOCK // 2
 _VIDEO_STEP_INTEGRAL_GAIN: Final = 0.005
 _PTS_CORRECTION_GAIN: Final = 0.08
 _MAX_PTS_CORRECTION_TICKS: Final = 450  # 5 ms per frame/packet
-_PTS_RESYNC_TICKS: Final = _PTS_CLOCK * 2  # resync after a >2 s stall
+_PTS_RESYNC_TICKS: Final = _PTS_CLOCK  # resync after a >1 s hiccup
+_MAX_TIMELINE_GAP_SECONDS: Final = 2.0  # cap outages below HA's 30 s DTS limit
 _PCR_INTERVAL_TICKS: Final = _PTS_CLOCK // 20  # MPEG-TS PCR every <=50 ms
 _CODEC_AAC_RAW: Final = 0x86
 _CODEC_AAC_ADTS: Final = 0x87
@@ -81,6 +82,7 @@ class H264LoopbackServer:
         self._healthy = False
         self._stopping = False
         self._audio_enabled = audio_enabled
+        self._overflow_disconnects = 0
         self._muxer = _MpegTsMuxer(audio_enabled=audio_enabled)
 
     @property
@@ -97,6 +99,11 @@ class H264LoopbackServer:
     def audio_client_count(self) -> int:
         """Return the number of active audio-only consumers."""
         return len(self._audio_subscribers)
+
+    @property
+    def overflow_disconnects(self) -> int:
+        """Return how many local consumers were dropped for queue overflow."""
+        return self._overflow_disconnects
 
     @property
     def url(self) -> str | None:
@@ -356,6 +363,7 @@ class H264LoopbackServer:
                 self._client_tasks.discard(current_task)
 
     def _disconnect_slow_subscriber(self, queue: asyncio.Queue[bytes | None]) -> None:
+        self._overflow_disconnects += 1
         self._subscribers.pop(queue, None)
         self._audio_subscribers.discard(queue)
         while not queue.empty():
@@ -388,6 +396,8 @@ class _MpegTsMuxer:
         self._clock = clock
         self._continuity: dict[int, int] = {}
         self._started_at: float | None = None
+        self._last_event_at: float | None = None
+        self._timeline_offset = 0.0
         self._last_pts = 0
         self._video_started = False
         self._video_step = float(_DEFAULT_VIDEO_FRAME_TICKS)
@@ -401,6 +411,8 @@ class _MpegTsMuxer:
         """Reset timestamps and continuity counters for a new producer."""
         self._continuity.clear()
         self._started_at = None
+        self._last_event_at = None
+        self._timeline_offset = 0.0
         self._last_pts = 0
         self._video_started = False
         self._video_step = float(_DEFAULT_VIDEO_FRAME_TICKS)
@@ -411,9 +423,25 @@ class _MpegTsMuxer:
         self._audio_tables_emitted = False
 
     def _elapsed_pts(self, now: float) -> int:
+        """Return a continuous media clock, capping long producer outages.
+
+        Home Assistant's stream worker rejects timestamp jumps above 30 s. A
+        helper/relay reconnect after a longer stall therefore advances the
+        media timeline by at most ``_MAX_TIMELINE_GAP_SECONDS`` instead of the
+        real outage length, keeping existing viewers connected. Video and
+        audio share the same offset so A/V sync is preserved.
+        """
         if self._started_at is None:
             self._started_at = now
-        return max(0, int((now - self._started_at) * _PTS_CLOCK))
+            self._last_event_at = now
+            return 0
+        if self._last_event_at is not None:
+            gap = now - self._last_event_at
+            if gap > _MAX_TIMELINE_GAP_SECONDS:
+                self._timeline_offset += gap - _MAX_TIMELINE_GAP_SECONDS
+        self._last_event_at = now
+        elapsed = now - self._started_at - self._timeline_offset
+        return max(0, int(elapsed * _PTS_CLOCK))
 
     @staticmethod
     def _phase_correction(error: int) -> int:
